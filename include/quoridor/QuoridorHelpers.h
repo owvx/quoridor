@@ -1,7 +1,10 @@
 #pragma once
 
 #include <string>
+#include <utility>
 #include <vector>
+
+using namespace std;
 
 constexpr int BOARD_SIZE = 17;
 constexpr int CELL_COUNT = 9;
@@ -11,6 +14,11 @@ constexpr char EMPTY_GAP  = '*';
 constexpr char WALL       = '#';
 constexpr char PLAYER_A   = 'A';
 constexpr char PLAYER_B   = 'B';
+int dx[] = {0, 2, 0, -2};
+int dy[] = {-2, 0, 2, 0};
+bool isValidCell(int row, int col) {
+    return row >= 0 && row < BOARD_SIZE && col >= 0 && col < BOARD_SIZE;
+}
 
 enum class MoveType { Pawn, HorizontalWall, VerticalWall };
 
@@ -23,7 +31,7 @@ struct Move {
 };
 
 struct GameState {
-    std::string board;       // Exactly 17 * 17 characters
+    string board;            // Exactly 17 * 17 characters
     int wallsLeftA = 10;
     int wallsLeftB = 10;
     char currentPlayer = PLAYER_A;
@@ -35,9 +43,11 @@ char opponentOf(char player);
 // Is this board state legal? (size, pawns, wall counts, both players have a path)
 bool isValidState(const GameState& state);
 
-// Every legal move for the current player.
-std::vector<Move> generateLegalMoves(const GameState& state);
+// Every legal move for the current player and its heuristic value.
+vector<pair<Move, int>> generateLegalMoves(const GameState& state);
+/*
 
+*/
 bool hasPathToGoal(const GameState& state, char player);
 
 // Large sentinel (e.g. 100000) if no path exists.

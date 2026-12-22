@@ -13,8 +13,8 @@ public:
 private:
     int alphaBeta(GameState& state, int depth, int alpha, int beta, char maxPlayer);
     bool timeUp() const;
-    void orderMoves(const GameState& state, std::vector<Move>& moves) const;
+    void orderMoves(const GameState& state, vector<pair<Move, int>>& moves) const;
 
     int timeLimitMs_;
-    std::chrono::steady_clock::time_point deadline_;
+    chrono::steady_clock::time_point deadline_;
 };

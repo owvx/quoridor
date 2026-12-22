@@ -12,18 +12,16 @@ char opponentOf(char player) {
 
 bool isValidState(const GameState& state) {
     // TODO:
-    // 1. Board is BOARD_SIZE * BOARD_SIZE, characters match their positions.
-    // 2. Exactly one A and one B, on cell centres.
-    // 3. Wall counters and currentPlayer are valid.
-    // 4. hasPathToGoal() is true for both players.
+    // 4. hasPathToGoal() is true for all players.
     return false;
 }
 
-std::vector<Move> generateLegalMoves(const GameState& state) {
+vector<pair<Move, int>> generateLegalMoves(const GameState& state) {
     // TODO:
-    // 1. Build only legal pawn moves (including jumps / diagonal jumps).
+    // 1. Build only legal pawn moves (including jumps) do a ranom move then check state is valud.
     // 2. Build walls only where all three positions are free and walls remain.
     // 3. For walls, apply to a copy and keep those passing isValidState().
+    
     return {};
 }
 

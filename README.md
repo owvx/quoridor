@@ -5,9 +5,9 @@ different difficulty levels.
 
 ## Status
 
-The project is under development. The game rules, evaluation, and bot files are
-currently scaffolding with TODO implementations, so the game is not playable
-yet.
+The project is under development. The game-rule helpers implement the current
+two-player A/B model; evaluation and bot files still contain TODO
+implementations. There is no executable or four-player support yet.
 
 ## Project layout
 
@@ -21,10 +21,11 @@ yet.
 
 ## Building
 
-The project builds as a C++17 library; it does not yet include an executable or
-test target.
+The project builds as a C++17 library and includes a helper test target, but no
+executable.
 
 ```sh
 cmake -S . -B build
 cmake --build build
+ctest --test-dir build -C Debug --output-on-failure
 ```

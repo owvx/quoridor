@@ -9,16 +9,18 @@ Move AlphaBetaBot::chooseMove(const GameState& state) {
 
 int AlphaBetaBot::alphaBeta(GameState& state, int depth,
                             int alpha, int beta, char maxPlayer) {
-    // TODO
+    // TODOsd
+    
     return 0;
 }
 
 bool AlphaBetaBot::timeUp() const {
     // TODO
+    
     return false;
 }
 
 void AlphaBetaBot::orderMoves(const GameState& state,
-                              std::vector<Move>& moves) const {
+                              vector<pair<Move, int>>& moves) const {
     // TODO: try promising moves first.
 }
