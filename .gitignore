@@ -1,0 +1,31 @@
+# Build output
+/build/
+/bin/
+/obj/
+/out/
+/cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+
+# Compiled files
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.ilk
+
+# IDE and editor state
+/.vscode/
+/.vs/
+/.idea/
+
+# Operating system files
+.DS_Store
+Thumbs.db
