@@ -7,6 +7,10 @@
 using namespace std;
 
 constexpr int BOARD_SIZE = 17;
+// 9x9 cells, 8x8 gaps between them
+
+
+
 constexpr int CELL_COUNT = 9;
 
 constexpr char EMPTY_CELL = '.';
@@ -29,7 +33,12 @@ struct Move {
     int toRow = -1;     // Pawn moves only
     int toCol = -1;
 };
-
+struct PlayerPosition {
+    int row;
+    int col;
+}; 
+PlayerPosition A={0, 8};
+PlayerPosition B={16, 8};
 struct GameState {
     string board;            // Exactly 17 * 17 characters
     int wallsLeftA = 10;
