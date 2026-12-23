@@ -17,10 +17,10 @@ constexpr char EMPTY_CELL = '.';
 constexpr char EMPTY_GAP  = '*';
 constexpr char WALL       = '#';
 constexpr char PLAYER_A   = 'A';
-constexpr char PLAYER_B   = 'B';
-int dx[] = {0, 2, 0, -2};
-int dy[] = {-2, 0, 2, 0};
-bool isValidCell(int row, int col) {
+ constexpr char PLAYER_B   = 'B';
+ constexpr int dx[] = {0, 2, 0, -2};
+ constexpr int dy[] = {-2, 0, 2, 0};
+inline bool isValidCell(int row, int col) {
     return row >= 0 && row < BOARD_SIZE && col >= 0 && col < BOARD_SIZE;
 }
 
@@ -37,22 +37,23 @@ struct PlayerPosition {
     int row;
     int col;
 }; 
-PlayerPosition A={0, 8};
-PlayerPosition B={16, 8};
+constexpr PlayerPosition A={0, 8};
+constexpr PlayerPosition B={16, 8};
 struct GameState {
     string board;            // Exactly 17 * 17 characters
+    PlayerPosition playerAPosition = A;
+    PlayerPosition playerBPosition = B;
     int wallsLeftA = 10;
     int wallsLeftB = 10;
     char currentPlayer = PLAYER_A;
 };
 
-int indexOf(int row, int col);
-char opponentOf(char player);
+GameState makeInitialState();
 
 // Is this board state legal? (size, pawns, wall counts, both players have a path)
 bool isValidState(const GameState& state);
 
-// Every legal move for the current player and its heuristic value.
+// pair: <Move, heuristic value for this move>
 vector<pair<Move, int>> generateLegalMoves(const GameState& state);
 /*
 

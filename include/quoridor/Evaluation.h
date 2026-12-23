@@ -2,5 +2,5 @@
 
 #include "quoridor/QuoridorHelpers.h"
 
-// Score from maxPlayer's perspective. Shared by Minimax and AlphaBeta.
+// Higher scores favor maxPlayer. Shared by Minimax and AlphaBeta.
 int evaluateState(const GameState& state, char maxPlayer);

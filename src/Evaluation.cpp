@@ -1,6 +1,19 @@
 #include "quoridor/Evaluation.h"
 
 int evaluateState(const GameState& state, char maxPlayer) {
-    // TODO: path-length difference, walls-left difference, other features.
-    return 0;
+    char winner = '\0';
+    if (isGameOver(state, winner)) {
+        return winner == maxPlayer ? 1000000 : -1000000;
+    }
+
+    const char opponent = maxPlayer == PLAYER_A ? PLAYER_B : PLAYER_A;
+    const int playerDistance = shortestPathDistance(state, maxPlayer);
+    const int opponentDistance = shortestPathDistance(state, opponent);
+    const int playerWalls =
+        maxPlayer == PLAYER_A ? state.wallsLeftA : state.wallsLeftB;
+    const int opponentWalls =
+        opponent == PLAYER_A ? state.wallsLeftA : state.wallsLeftB;
+
+    return (opponentDistance - playerDistance) * 100 +
+           (playerWalls - opponentWalls) * 10;
 }
