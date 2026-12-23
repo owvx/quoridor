@@ -1,6 +1,8 @@
 #pragma once
 
 #include <chrono>
+#include <utility>
+#include <vector>
 
 #include "quoridor/Bot.h"
 
@@ -11,10 +13,14 @@ public:
     Move chooseMove(const GameState& state) override;
 
 private:
+    // Unwinds an unfinished search without treating a timeout as a score.
+    struct SearchTimeout {};
+
     int alphaBeta(GameState& state, int depth, int alpha, int beta, char maxPlayer);
     bool timeUp() const;
-    void orderMoves(const GameState& state, vector<pair<Move, int>>& moves) const;
+    void orderMoves(const GameState& state,
+                    std::vector<std::pair<Move, int>>& moves) const;
 
     int timeLimitMs_;
-    chrono::steady_clock::time_point deadline_;
+    std::chrono::steady_clock::time_point deadline_;
 };
