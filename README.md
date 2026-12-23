@@ -4,8 +4,9 @@ A two-player Quoridor game with command-line and Qt Widgets interfaces.
 
 ## Status
 
-The CLI and GUI support two human players. Bot implementations and four-player
-support are still under development.
+The CLI and GUI support two human players. The GUI also offers random, greedy,
+minimax (depth 4), and alpha-beta bots. Four-player support is still under
+development.
 
 ## Project layout
 
@@ -30,6 +31,9 @@ cmake -S . -B build -DCMAKE_PREFIX_PATH="<Qt 6 installation prefix>"
 cmake --build build --config Debug
 ctest --test-dir build -C Debug --output-on-failure
 ```
+
+Use `--config Release` (or `-DCMAKE_BUILD_TYPE=Release` with single-config
+generators) to play against the minimax bot; it is several times slower in Debug.
 
 Build `quoridor_gui` to run the graphical interface, or `quoridor_cli` for the
 command-line version. On Windows with the Visual Studio generator, the
