@@ -1,6 +1,8 @@
 #pragma once
 
-#include <bits/stdc++.h>
+#include <chrono>
+#include <utility>
+#include <vector>
 
 #include "quoridor/Bot.h"
 

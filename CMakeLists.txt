@@ -19,14 +19,15 @@ target_include_directories(quoridor PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
 add_executable(quoridor_cli src/main.cpp)
 target_link_libraries(quoridor_cli PRIVATE quoridor)
 
-find_package(Qt6 QUIET COMPONENTS Widgets)
+find_package(Qt6 QUIET COMPONENTS Widgets Concurrent)
 if(Qt6_FOUND)
-    add_executable(quoridor_gui
+    add_executable(quoridor_gui WIN32
         src/gui/main.cpp
         src/gui/MainWindow.cpp
         src/gui/BoardWidget.cpp
     )
-    target_link_libraries(quoridor_gui PRIVATE quoridor Qt6::Widgets)
+    target_link_libraries(quoridor_gui PRIVATE
+        quoridor Qt6::Widgets Qt6::Concurrent)
 
     if(WIN32)
         get_filename_component(

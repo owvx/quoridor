@@ -1,6 +1,10 @@
 #include "quoridor/AlphaBetaBot.h"
 #include "quoridor/Evaluation.h"
 
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+
 namespace {
 constexpr int INF = std::numeric_limits<int>::max();
 constexpr int WIN_SCORE = INF - 1;

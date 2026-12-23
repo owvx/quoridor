@@ -3,10 +3,12 @@
 #include "BoardWidget.h"
 #include "quoridor/Bot.h"
 
+#include <QFutureWatcher>
 #include <QMainWindow>
 #include <QString>
 
 #include <memory>
+#include <string>
 #include <vector>
 
 class QLabel;
@@ -20,19 +22,29 @@ public:
 private:
     enum class GameMode { HumanVsHuman, HumanVsBot };
 
+    struct BotMoveResult {
+        Move move;
+        std::string error;
+        bool succeeded = false;
+    };
+
     void startNewGame(GameMode mode);
-    std::unique_ptr<Bot> makeSelectedBot() const;
+    std::shared_ptr<Bot> makeSelectedBot() const;
     void updateModeControls();
     void setInteractionMode(MoveType mode);
     void handleMoveSelected(const Move& move);
     void playBotMove();
+    void handleBotMove(const Move& move);
     bool isBotTurn() const;
     void refresh(const QString& message = QString());
 
     GameState state_;
     GameMode gameMode_ = GameMode::HumanVsHuman;
-    std::unique_ptr<Bot> bot_;
+    std::shared_ptr<Bot> bot_;
+    QFutureWatcher<BotMoveResult>* botMoveWatcher_ = nullptr;
     bool botMoveScheduled_ = false;
+    unsigned long long gameGeneration_ = 0;
+    unsigned long long botMoveGeneration_ = 0;
     vector<pair<Move, int>> legalMoves_;
     BoardWidget* boardWidget_ = nullptr;
     QComboBox* modeCombo_ = nullptr;

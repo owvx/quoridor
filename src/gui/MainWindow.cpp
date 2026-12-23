@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 
+#include "quoridor/AlphaBetaBot.h"
 #include "quoridor/GreedyBot.h"
 #include "quoridor/RandomBot.h"
 
@@ -12,8 +13,10 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
+#include <stdexcept>
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent), state_(makeInitialState()) {
@@ -53,16 +56,13 @@ MainWindow::MainWindow(QWidget* parent)
     botTypeCombo_->addItem("Easy - Random");
     botTypeCombo_->addItem("Easy 2 - Greedy");
     botTypeCombo_->addItem("Medium - Minimax (not implemented)");
-    botTypeCombo_->addItem(
-        "Hard - Alpha-beta + move ordering (not implemented)");
+    botTypeCombo_->addItem("Hard - Alpha-beta + move ordering");
     botTypeCombo_->setCurrentIndex(1);
     if (auto* botModel =
             qobject_cast<QStandardItemModel*>(botTypeCombo_->model())) {
-        for (int index = 2; index < botTypeCombo_->count(); ++index) {
-            if (QStandardItem* item = botModel->item(index)) {
-                item->setFlags(item->flags() & ~Qt::ItemIsEnabled);
-                item->setToolTip("This bot is not implemented yet.");
-            }
+        if (QStandardItem* item = botModel->item(2)) {
+            item->setFlags(item->flags() & ~Qt::ItemIsEnabled);
+            item->setToolTip("This bot is not implemented yet.");
         }
     }
     controls->addWidget(botTypeCombo_);
@@ -153,11 +153,31 @@ MainWindow::MainWindow(QWidget* parent)
                 }
             });
 
+    botMoveWatcher_ = new QFutureWatcher<BotMoveResult>(this);
+    connect(botMoveWatcher_, &QFutureWatcher<BotMoveResult>::finished, this,
+            [this] {
+                botMoveScheduled_ = false;
+                if (botMoveGeneration_ != gameGeneration_ || !isBotTurn()) {
+                    refresh();
+                    return;
+                }
+
+                const BotMoveResult result = botMoveWatcher_->result();
+                if (!result.succeeded) {
+                    messageLabel_->setText(
+                        QString("Bot could not choose a move: %1")
+                            .arg(QString::fromStdString(result.error)));
+                    return;
+                }
+                handleBotMove(result.move);
+            });
+
     updateModeControls();
     refresh();
 }
 
 void MainWindow::startNewGame(GameMode mode) {
+    ++gameGeneration_;
     gameMode_ = mode;
     bot_.reset();
     if (gameMode_ == GameMode::HumanVsBot) {
@@ -179,12 +199,14 @@ void MainWindow::startNewGame(GameMode mode) {
     refresh("New game started.");
 }
 
-std::unique_ptr<Bot> MainWindow::makeSelectedBot() const {
+std::shared_ptr<Bot> MainWindow::makeSelectedBot() const {
     switch (botTypeCombo_->currentIndex()) {
     case 0:
         return std::make_unique<RandomBot>();
     case 1:
         return std::make_unique<GreedyBot>();
+    case 3:
+        return std::make_unique<AlphaBetaBot>();
     default:
         return nullptr;
     }
@@ -234,10 +256,26 @@ bool MainWindow::isBotTurn() const {
 
 void MainWindow::playBotMove() {
     if (!isBotTurn()) {
+        botMoveScheduled_ = false;
         return;
     }
 
-    const Move move = bot_->chooseMove(state_);
+    const std::shared_ptr<Bot> bot = bot_;
+    const GameState state = state_;
+    botMoveGeneration_ = gameGeneration_;
+    botMoveWatcher_->setFuture(QtConcurrent::run([bot, state] {
+        BotMoveResult result;
+        try {
+            result.move = bot->chooseMove(state);
+            result.succeeded = true;
+        } catch (const std::logic_error& error) {
+            result.error = error.what();
+        }
+        return result;
+    }));
+}
+
+void MainWindow::handleBotMove(const Move& move) {
     const bool isLegal = std::any_of(
         legalMoves_.begin(), legalMoves_.end(),
         [&move](const pair<Move, int>& scoredMove) {
@@ -310,7 +348,6 @@ void MainWindow::refresh(const QString& message) {
     if (!gameOver && botTurn && !botMoveScheduled_) {
         botMoveScheduled_ = true;
         QTimer::singleShot(0, this, [this] {
-            botMoveScheduled_ = false;
             playBotMove();
         });
     }
