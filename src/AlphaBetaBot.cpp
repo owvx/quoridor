@@ -14,9 +14,19 @@ bool sameMove(const Move& left, const Move& right) {
         && left.col == right.col && left.toRow == right.toRow
         && left.toCol == right.toCol;
 }
+
+int goalProgress(const Move& move, char player) {
+    if (move.type != MoveType::Pawn) {
+        return std::numeric_limits<int>::min();
+    }
+    return player == PLAYER_A ? move.toRow - move.row
+                              : move.row - move.toRow;
+}
 }
 
 Move AlphaBetaBot::chooseMove(const GameState& state) {
+    nodesSearched_ = 1;
+    lastCompletedDepth_ = 0;
     deadline_ = std::chrono::steady_clock::now()
               + std::chrono::milliseconds(timeLimitMs_);
 
@@ -30,12 +40,22 @@ Move AlphaBetaBot::chooseMove(const GameState& state) {
         throw std::logic_error("No legal moves in a non-terminal game state");
     }
 
-    // Always keep a legal fallback, even if depth 1 cannot finish.
-    Move bestCompletedMove = moves.front().first;
+    std::shuffle(moves.begin(), moves.end(), generator_);
     const char maxPlayer = state.currentPlayer;
+    // Keep the strongest heuristic fallback if the time budget expires early.
+    const auto fallback = std::max_element(
+        moves.begin(), moves.end(),
+        [maxPlayer](const auto& left, const auto& right) {
+            if (left.second != right.second) {
+                return left.second < right.second;
+            }
+            return goalProgress(left.first, maxPlayer) <
+                   goalProgress(right.first, maxPlayer);
+        });
+    Move bestCompletedMove = fallback->first;
 
     try {
-        orderMoves(state, moves);
+        orderMoves(moves);
         for (int depth = 1; ; ++depth) {
             if (timeUp()) {
                 throw SearchTimeout{};
@@ -74,6 +94,7 @@ Move AlphaBetaBot::chooseMove(const GameState& state) {
 
             // Commit only after every root action has been searched.
             bestCompletedMove = bestAtThisDepth;
+            lastCompletedDepth_ = depth;
             if (bestScore == WIN_SCORE || bestScore == -WIN_SCORE
                 || depth == std::numeric_limits<int>::max()) {
                 break; // A terminal result is proven, or depth cannot increase.
@@ -87,6 +108,7 @@ Move AlphaBetaBot::chooseMove(const GameState& state) {
 
 int AlphaBetaBot::alphaBeta(GameState& state, int depth,
                             int alpha, int beta, char maxPlayer) {
+    ++nodesSearched_;
     if (timeUp()) {
         throw SearchTimeout{};
     }
@@ -101,13 +123,13 @@ int AlphaBetaBot::alphaBeta(GameState& state, int depth,
                           -WIN_SCORE + 1, WIN_SCORE - 1);
     }
 
+    const bool maximizing = state.currentPlayer == maxPlayer;
     auto moves = generateLegalMoves(state);
     if (moves.empty()) {
         throw std::logic_error("No legal moves in a non-terminal game state");
     }
-    orderMoves(state, moves);
+    orderMoves(moves);
 
-    const bool maximizing = state.currentPlayer == maxPlayer;
     int bestScore = maximizing ? -INF : INF;
 
     for (const auto& entry : moves) {
@@ -136,14 +158,12 @@ bool AlphaBetaBot::timeUp() const {
     return std::chrono::steady_clock::now() >= deadline_;
 }
 
-void AlphaBetaBot::orderMoves(const GameState& state,
-                              std::vector<std::pair<Move, int>>& moves) const {
-    (void)state;
+void AlphaBetaBot::orderMoves(
+    std::vector<std::pair<Move, int>>& moves) {
     if (timeUp()) {
         throw SearchTimeout{};
     }
-    // Assumption: larger helper scores mean better for the player to move.
-    // Ordering affects speed only; all legal actions remain in the search.
+    std::shuffle(moves.begin(), moves.end(), generator_);
     std::stable_sort(moves.begin(), moves.end(),
         [](const auto& left, const auto& right) {
             return left.second > right.second;

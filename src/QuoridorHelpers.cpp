@@ -2,6 +2,7 @@
 
 #include "quoridor/Evaluation.h"
 
+#include <algorithm>
 #include <queue>
 
 namespace {
@@ -18,6 +19,110 @@ bool isPlayerPositionValid(const GameState& state, char player,
     return isValidCell(position.row, position.col) &&
            position.row % 2 == 0 && position.col % 2 == 0 &&
            state.board[indexOf(position.row, position.col)] == player;
+}
+
+int shortestPathDistanceImpl(const GameState& state, char player,
+                             vector<int>* path) {
+    if (path != nullptr) {
+        path->clear();
+    }
+    if (state.board.size() != BOARD_SIZE * BOARD_SIZE) {
+        return NO_PATH;
+    }
+
+    const PlayerPosition* start = nullptr;
+    if (player == PLAYER_A) {
+        start = &state.playerAPosition;
+    } else if (player == PLAYER_B) {
+        start = &state.playerBPosition;
+    }
+    if (start == nullptr || !isPlayerPositionValid(state, player, *start)) {
+        return NO_PATH;
+    }
+
+    vector<int> distances(state.board.size(), -1);
+    vector<int> previous;
+    if (path != nullptr) {
+        previous.assign(state.board.size(), -1);
+    }
+    queue<pair<int, int>> pending;
+    const int startIndex = indexOf(start->row, start->col);
+    distances[startIndex] = 0;
+    pending.emplace(start->row, start->col);
+
+    const int goalRow = player == PLAYER_A ? B.row : A.row;
+    while (!pending.empty()) {
+        const auto current = pending.front();
+        pending.pop();
+        const int row = current.first;
+        const int col = current.second;
+        const int currentIndex = indexOf(row, col);
+        const int distance = distances[currentIndex];
+        if (row == goalRow) {
+            if (path != nullptr) {
+                for (int position = currentIndex; position != -1;
+                     position = previous[position]) {
+                    path->push_back(position);
+                    if (position == startIndex) {
+                        break;
+                    }
+                }
+                if (path->back() != startIndex) {
+                    path->clear();
+                    return NO_PATH;
+                }
+                reverse(path->begin(), path->end());
+            }
+            return distance;
+        }
+
+        for (int direction = 0; direction < 4; ++direction) {
+            const int nextRow = row + dy[direction];
+            const int nextCol = col + dx[direction];
+            if (!isValidCell(nextRow, nextCol)) {
+                continue;
+            }
+
+            const int edgeRow = row + dy[direction] / 2;
+            const int edgeCol = col + dx[direction] / 2;
+            const int nextIndex = indexOf(nextRow, nextCol);
+            if (state.board[indexOf(edgeRow, edgeCol)] == WALL ||
+                distances[nextIndex] != -1) {
+                continue;
+            }
+
+            distances[nextIndex] = distance + 1;
+            if (path != nullptr) {
+                previous[nextIndex] = currentIndex;
+            }
+            pending.emplace(nextRow, nextCol);
+        }
+    }
+
+    return NO_PATH;
+}
+
+bool wallIntersectsPath(const Move& wall, const vector<int>& path) {
+    for (size_t step = 1; step < path.size(); ++step) {
+        const int previousRow = path[step - 1] / BOARD_SIZE;
+        const int previousCol = path[step - 1] % BOARD_SIZE;
+        const int currentRow = path[step] / BOARD_SIZE;
+        const int currentCol = path[step] % BOARD_SIZE;
+        const int edgeRow = (previousRow + currentRow) / 2;
+        const int edgeCol = (previousCol + currentCol) / 2;
+
+        if (wall.type == MoveType::HorizontalWall &&
+            edgeRow == wall.row && edgeCol >= wall.col - 1 &&
+            edgeCol <= wall.col + 1) {
+            return true;
+        }
+        if (wall.type == MoveType::VerticalWall &&
+            edgeCol == wall.col && edgeRow >= wall.row - 1 &&
+            edgeRow <= wall.row + 1) {
+            return true;
+        }
+    }
+    return false;
 }
 }
 
@@ -45,12 +150,24 @@ bool isValidState(const GameState& state) {
 
 vector<pair<Move, int>> generateLegalMoves(const GameState& state) {
     vector<pair<Move, int>> moves;
-    if (!isValidState(state)) {
+    if (state.board.size() != BOARD_SIZE * BOARD_SIZE ||
+        !isPlayerPositionValid(state, PLAYER_A, state.playerAPosition) ||
+        !isPlayerPositionValid(state, PLAYER_B, state.playerBPosition)) {
         return moves;
     }
 
     char winner = '\0';
     if (isGameOver(state, winner)) {
+        return moves;
+    }
+
+    vector<int> pathA;
+    vector<int> pathB;
+    const int distanceA =
+        shortestPathDistanceImpl(state, PLAYER_A, &pathA);
+    const int distanceB =
+        shortestPathDistanceImpl(state, PLAYER_B, &pathB);
+    if (distanceA == NO_PATH || distanceB == NO_PATH) {
         return moves;
     }
 
@@ -72,8 +189,29 @@ vector<pair<Move, int>> generateLegalMoves(const GameState& state) {
     GameState workingState = state;
     const auto addScoredMove = [&](const Move& move, bool checkPaths) {
         applyMove(workingState, move);
-        if (!checkPaths || isValidState(workingState)) {
+        if (!checkPaths) {
             moves.emplace_back(move, evaluateState(workingState, player));
+        } else {
+            int nextDistanceA = distanceA;
+            int nextDistanceB = distanceB;
+            if (wallIntersectsPath(move, pathA)) {
+                nextDistanceA =
+                    shortestPathDistanceImpl(workingState, PLAYER_A, nullptr);
+            }
+            if (wallIntersectsPath(move, pathB)) {
+                nextDistanceB =
+                    shortestPathDistanceImpl(workingState, PLAYER_B, nullptr);
+            }
+            if (nextDistanceA != NO_PATH && nextDistanceB != NO_PATH) {
+                const int playerDistance =
+                    player == PLAYER_A ? nextDistanceA : nextDistanceB;
+                const int opponentDistance =
+                    player == PLAYER_A ? nextDistanceB : nextDistanceA;
+                moves.emplace_back(
+                    move, evaluateStateWithDistances(
+                              workingState, player, playerDistance,
+                              opponentDistance));
+            }
         }
         undoMove(workingState, move);
     };
@@ -169,62 +307,7 @@ bool hasPathToGoal(const GameState& state, char player) {
 }
 
 int shortestPathDistance(const GameState& state, char player) {
-    if (state.board.size() != BOARD_SIZE * BOARD_SIZE) {
-        return NO_PATH;
-    }
-
-    const PlayerPosition* start = nullptr;
-    if (player == PLAYER_A) {
-        start = &state.playerAPosition;
-    } else if (player == PLAYER_B) {
-        start = &state.playerBPosition;
-    }
-    if (start == nullptr || !isPlayerPositionValid(state, player, *start)) {
-        return NO_PATH;
-    }
-
-    const auto index = [](int row, int col) {
-        return row * BOARD_SIZE + col;
-    };
-
-    vector<int> distances(state.board.size(), -1);
-    queue<pair<int, int>> pending;
-    distances[index(start->row, start->col)] = 0;
-    pending.emplace(start->row, start->col);
-
-    // Pawns travel toward the opposite player's starting edge.
-    const int goalRow = player == PLAYER_A ? B.row : A.row;
-    while (!pending.empty()) {
-        const auto current = pending.front();
-        pending.pop();
-        const int row = current.first;
-        const int col = current.second;
-        const int distance = distances[index(row, col)];
-        if (row == goalRow) {
-            return distance;
-        }
-
-        for (int direction = 0; direction < 4; ++direction) {
-            const int nextRow = row + dy[direction];
-            const int nextCol = col + dx[direction];
-            if (!isValidCell(nextRow, nextCol)) {
-                continue;
-            }
-
-            const int edgeRow = row + dy[direction] / 2;
-            const int edgeCol = col + dx[direction] / 2;
-            const int nextPosition = index(nextRow, nextCol);
-            if (state.board[index(edgeRow, edgeCol)] == WALL ||
-                distances[nextPosition] != -1) {
-                continue;
-            }
-
-            distances[nextPosition] = distance + 1;
-            pending.emplace(nextRow, nextCol);
-        }
-    }
-
-    return NO_PATH;
+    return shortestPathDistanceImpl(state, player, nullptr);
 }
 
 bool isGameOver(const GameState& state, char& winner) {

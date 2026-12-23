@@ -1,18 +1,20 @@
 # Quoridor
 
-A two-player Quoridor game with command-line and Qt Widgets interfaces.
+A two-player Quoridor game with a bot-analysis CLI and a Qt Widgets interface.
 
 ## Status
 
-The CLI and GUI support two human players. Bot implementations and four-player
-support are still under development.
+The GUI supports two-player games. The CLI runs bot matchups and search
+analysis; some bot implementations and four-player support remain in
+development.
+Greedy and Alpha-Beta randomly break ties between equally ranked moves.
 
 ## Project layout
 
 | Files | Purpose |
 | --- | --- |
 | `include/quoridor/QuoridorHelpers.h`, `src/QuoridorHelpers.cpp` | Board state, move types, and game-rule helpers |
-| `src/main.cpp` | Two-player command-line game |
+| `src/main.cpp` | Bot matchup and search-analysis command-line runner |
 | `src/gui/` | Qt Widgets graphical interface |
 | `include/quoridor/Bot.h` | Shared interface for bot implementations |
 | `include/quoridor/RandomBot.h`, `src/RandomBot.cpp`; `include/quoridor/GreedyBot.h`, `src/GreedyBot.cpp` | Simple bot implementations |
@@ -36,6 +38,6 @@ command-line version. On Windows with the Visual Studio generator, the
 executables are in `build\Debug\`. When available, `windeployqt` copies the
 Qt runtime files beside the GUI executable.
 
-The CLI accepts `u`, `d`, `l`, or `r` to move the pawn. For a blocked jump with
-two sidesteps, choose `l` or `r` when prompted. Use `h row col` or `v row col`
-to place a wall at anchor coordinates 0-7. Enter `help` for command syntax.
+Run `quoridor_cli` to run bot matchups and generate `quoridor_analysis.html`.
+Run `quoridor_cli --depth-probe` to measure completed search depth on 20
+deterministic positions without running the full matchup analysis.
