@@ -2,6 +2,7 @@
 
 #include "quoridor/AlphaBetaBot.h"
 #include "quoridor/GreedyBot.h"
+#include "quoridor/MinimaxBot.h"
 #include "quoridor/RandomBot.h"
 
 #include <QComboBox>
@@ -55,16 +56,9 @@ MainWindow::MainWindow(QWidget* parent)
     botTypeCombo_ = new QComboBox(centralWidget);
     botTypeCombo_->addItem("Easy - Random");
     botTypeCombo_->addItem("Easy 2 - Greedy");
-    botTypeCombo_->addItem("Medium - Minimax (not implemented)");
+    botTypeCombo_->addItem("Medium - Minimax");
     botTypeCombo_->addItem("Hard - Alpha-beta + move ordering");
     botTypeCombo_->setCurrentIndex(1);
-    if (auto* botModel =
-            qobject_cast<QStandardItemModel*>(botTypeCombo_->model())) {
-        if (QStandardItem* item = botModel->item(2)) {
-            item->setFlags(item->flags() & ~Qt::ItemIsEnabled);
-            item->setToolTip("This bot is not implemented yet.");
-        }
-    }
     controls->addWidget(botTypeCombo_);
 
     controls->addWidget(new QLabel("<b>Who goes first?</b>", centralWidget));
@@ -205,6 +199,8 @@ std::shared_ptr<Bot> MainWindow::makeSelectedBot() const {
         return std::make_unique<RandomBot>();
     case 1:
         return std::make_unique<GreedyBot>();
+    case 2:
+        return std::make_unique<MinimaxBot>();
     case 3:
         return std::make_unique<AlphaBetaBot>();
     default:
