@@ -14,6 +14,6 @@ int evaluateState(const GameState& state, char maxPlayer) {
     const int opponentWalls =
         opponent == PLAYER_A ? state.wallsLeftA : state.wallsLeftB;
 
-    return (opponentDistance - playerDistance) * 100 +
-           (playerWalls - opponentWalls) * 10;
+    return scorePosition(playerDistance, opponentDistance,
+                         playerWalls, opponentWalls);
 }
