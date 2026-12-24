@@ -2,12 +2,12 @@
 
 #include "quoridor/Bot.h"
 
+// Fixed-depth minimax without pruning. Depth is counted in single turns.
 class MinimaxBot : public Bot {
 public:
-    explicit MinimaxBot(int depth = 3) : depth_(depth) {}
+    explicit MinimaxBot(int depth = 4) : depth_(depth) {}
     Move chooseMove(const GameState& state) override;
 
 private:
-    int minimax(GameState& state, int depth, char maxPlayer);
     int depth_;
 };
