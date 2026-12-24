@@ -152,8 +152,9 @@ void BoardWidget::paintEvent(QPaintEvent*) {
                 const qreal x1 = board.left() + anchorCol * cellSize;
                 painter.drawLine(QPointF(x1, y),
                                  QPointF(x1 + 2 * cellSize, y));
-            } else if (boardAt(row - 1, col) == WALL &&
-                       boardAt(row + 1, col) == WALL) {
+            }
+            if (boardAt(row - 1, col) == WALL &&
+                boardAt(row + 1, col) == WALL) {
                 const qreal x = board.left() + (anchorCol + 1) * cellSize;
                 const qreal y1 = board.top() + anchorRow * cellSize;
                 painter.drawLine(QPointF(x, y1),
