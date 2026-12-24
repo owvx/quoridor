@@ -14,7 +14,6 @@
 #include <QPushButton>
 #include <QSaveFile>
 #include <QSignalBlocker>
-#include <QStandardItemModel>
 #include <QTextStream>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -63,16 +62,6 @@ MainWindow::MainWindow(QWidget* parent)
     modeCombo_ = new QComboBox(centralWidget);
     modeCombo_->addItem("Human vs Human");
     modeCombo_->addItem("Human vs Bot");
-    modeCombo_->addItem("Four players (not implemented)");
-    if (auto* modeModel =
-            qobject_cast<QStandardItemModel*>(modeCombo_->model())) {
-        if (QStandardItem* fourPlayerItem = modeModel->item(2)) {
-            fourPlayerItem->setFlags(
-                fourPlayerItem->flags() & ~Qt::ItemIsEnabled);
-            fourPlayerItem->setToolTip(
-                "Four-player rules are not implemented yet.");
-        }
-    }
     controls->addWidget(modeCombo_);
 
     controls->addWidget(new QLabel("<b>Bot type</b>", centralWidget));
@@ -255,7 +244,7 @@ void MainWindow::startNewGame(GameMode mode) {
     state_ = makeInitialState();
     moveHistory_.clear();
     historyCursor_ = 0;
-    boardWidget_->setInteractionMode(MoveType::Pawn);
+    setInteractionMode(MoveType::Pawn);
     const int selectedMode =
         gameMode_ == GameMode::HumanVsHuman ? 0 : 1;
     if (modeCombo_->currentIndex() != selectedMode) {
@@ -324,7 +313,7 @@ void MainWindow::handleMoveSelected(const Move& move) {
 
     applyMove(state_, move);
     recordMove(move);
-    boardWidget_->setInteractionMode(MoveType::Pawn);
+    setInteractionMode(MoveType::Pawn);
     refresh();
 }
 
@@ -373,7 +362,7 @@ void MainWindow::handleBotMove(const Move& move) {
 
     applyMove(state_, move);
     recordMove(move);
-    boardWidget_->setInteractionMode(MoveType::Pawn);
+    setInteractionMode(MoveType::Pawn);
     refresh();
 }
 

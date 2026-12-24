@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace {
 QColor cellColor(int row, int col) {
@@ -199,6 +200,8 @@ void BoardWidget::mousePressEvent(QMouseEvent* event) {
 
     int cellRow = 0;
     int cellCol = 0;
+    Move selectedMove;
+    bool foundMove = false;
     if (interactionMode_ == MoveType::Pawn) {
         if (!cellAt(event->position().toPoint(), cellRow, cellCol)) {
             return;
@@ -209,18 +212,70 @@ void BoardWidget::mousePressEvent(QMouseEvent* event) {
             return;
         }
         const qreal cellSize = board.width() / CELL_COUNT;
-        cellRow = std::clamp(
-            static_cast<int>(std::round(
-                (event->position().y() - board.top()) / cellSize)) - 1,
-            0, CELL_COUNT - 2);
-        cellCol = std::clamp(
-            static_cast<int>(std::round(
-                (event->position().x() - board.left()) / cellSize)) - 1,
-            0, CELL_COUNT - 2);
+        const QPointF point = event->position();
+
+        const auto distanceToSegment = [](const QPointF& point,
+                                          const QPointF& start,
+                                          const QPointF& end) {
+            const QPointF segment = end - start;
+            const qreal lengthSquared =
+                segment.x() * segment.x() + segment.y() * segment.y();
+            if (lengthSquared <= 0) {
+                return std::hypot(point.x() - start.x(),
+                                  point.y() - start.y());
+            }
+            const qreal projected =
+                ((point.x() - start.x()) * segment.x() +
+                 (point.y() - start.y()) * segment.y()) /
+                lengthSquared;
+            const qreal t = std::clamp(projected, 0.0, 1.0);
+            const QPointF closest(start.x() + t * segment.x(),
+                                  start.y() + t * segment.y());
+            return std::hypot(point.x() - closest.x(),
+                              point.y() - closest.y());
+        };
+
+        qreal closestDistance = std::numeric_limits<qreal>::max();
+        Move closestMove;
+        bool foundWall = false;
+        const qreal wallHitRadius = std::max<qreal>(12, cellSize * 0.28);
+        for (const auto& scoredMove : legalMoves_) {
+            const Move& move = scoredMove.first;
+            if (move.type != interactionMode_) {
+                continue;
+            }
+
+            const int anchorRow = move.row / 2;
+            const int anchorCol = move.col / 2;
+            QPointF start;
+            QPointF end;
+            if (move.type == MoveType::HorizontalWall) {
+                const qreal y = board.top() + (anchorRow + 1) * cellSize;
+                const qreal x1 = board.left() + anchorCol * cellSize;
+                start = QPointF(x1, y);
+                end = QPointF(x1 + 2 * cellSize, y);
+            } else if (move.type == MoveType::VerticalWall) {
+                const qreal x = board.left() + (anchorCol + 1) * cellSize;
+                const qreal y1 = board.top() + anchorRow * cellSize;
+                start = QPointF(x, y1);
+                end = QPointF(x, y1 + 2 * cellSize);
+            } else {
+                continue;
+            }
+
+            const qreal distance = distanceToSegment(point, start, end);
+            if (distance < closestDistance) {
+                closestDistance = distance;
+                closestMove = move;
+                foundWall = true;
+            }
+        }
+        if (foundWall && closestDistance <= wallHitRadius) {
+            selectedMove = closestMove;
+            foundMove = true;
+        }
     }
 
-    Move selectedMove;
-    bool foundMove = false;
     if (interactionMode_ == MoveType::Pawn) {
         const int toRow = cellRow * 2;
         const int toCol = cellCol * 2;
@@ -228,18 +283,6 @@ void BoardWidget::mousePressEvent(QMouseEvent* event) {
             const Move& move = scoredMove.first;
             if (move.type == MoveType::Pawn &&
                 move.toRow == toRow && move.toCol == toCol) {
-                selectedMove = move;
-                foundMove = true;
-                break;
-            }
-        }
-    } else {
-        const int anchorRow = cellRow * 2 + 1;
-        const int anchorCol = cellCol * 2 + 1;
-        for (const auto& scoredMove : legalMoves_) {
-            const Move& move = scoredMove.first;
-            if (move.type == interactionMode_ &&
-                move.row == anchorRow && move.col == anchorCol) {
                 selectedMove = move;
                 foundMove = true;
                 break;

@@ -3,17 +3,20 @@
 #include "quoridor/GreedyBot.h"
 #include "quoridor/MinimaxBot.h"
 #include "quoridor/QuoridorHelpers.h"
+#include "SearchCache.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
 #include <future>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <limits>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -22,6 +25,7 @@ constexpr int ALPHA_BETA_TIME_LIMIT_MS = 2000;
 constexpr int MAX_PLIES_PER_GAME = 300;
 constexpr int PRUNING_POSITION_COUNT = 20;
 constexpr int PRUNING_DEPTH = 2;
+constexpr int BONUS_BENCHMARK_DEPTH = 2;
 constexpr std::uint32_t RANDOM_SEED = 0x514F5252U;
 constexpr char REPORT_FILE[] = "quoridor_analysis.html";
 constexpr int SEARCH_INFINITY = std::numeric_limits<int>::max();
@@ -77,6 +81,15 @@ struct PruningResult {
     double averagePlainNodes = 0.0;
     double averageAlphaBetaNodes = 0.0;
     double savingsPercent = 0.0;
+};
+
+struct BonusBenchmarkPositionResult {
+    std::uint64_t nodes[4] = {0, 0, 0, 0};
+};
+
+struct BonusBenchmarkResult {
+    std::vector<BonusBenchmarkPositionResult> positions;
+    double averages[4] = {0.0, 0.0, 0.0, 0.0};
 };
 
 class AnalysisAgent {
@@ -384,6 +397,106 @@ PruningResult analyzePruning(const std::vector<GameState>& positions) {
     return result;
 }
 
+BonusBenchmarkResult analyzeBonusBenchmark(
+    const std::vector<GameState>& positions) {
+    struct Entry {
+        int score;
+        int bound;
+    };
+
+    BonusBenchmarkResult result;
+    for (const GameState& position : positions) {
+        BonusBenchmarkPositionResult positionResult;
+        for (int configuration = 0; configuration < 4; ++configuration) {
+            const bool useOrdering = (configuration & 1) != 0;
+            const bool useTable = (configuration & 2) != 0;
+            const char maxPlayer = position.currentPlayer;
+            std::unordered_map<std::string, Entry> cache;
+            std::uint64_t nodes = 0;
+
+            std::function<int(const GameState&, int, int, int)> search;
+            search = [&](const GameState& state, int depth, int alpha, int beta) {
+                ++nodes;
+                char winner = '\0';
+                if (depth == 0 || isGameOver(state, winner)) {
+                    return evaluateState(state, maxPlayer);
+                }
+
+                std::string key;
+                const int originalAlpha = alpha;
+                const int originalBeta = beta;
+                if (useTable) {
+                    key = makeSearchKey(state, depth, maxPlayer);
+                    const auto hit = cache.find(key);
+                    if (hit != cache.end()) {
+                        const Entry entry = hit->second;
+                        if (entry.bound == 0) {
+                            return entry.score;
+                        }
+                        if (entry.bound == 1) {
+                            alpha = std::max(alpha, entry.score);
+                        } else {
+                            beta = std::min(beta, entry.score);
+                        }
+                        if (alpha >= beta) {
+                            return entry.score;
+                        }
+                    }
+                }
+
+                std::vector<Move> moves;
+                if (useOrdering) {
+                    auto scoredMoves = generateLegalMoves(state);
+                    orderMoves(scoredMoves);
+                    moves.reserve(scoredMoves.size());
+                    for (const auto& entry : scoredMoves) {
+                        moves.push_back(entry.first);
+                    }
+                } else {
+                    moves = generateLegalMovesUnscored(state);
+                }
+
+                const bool maximizing = state.currentPlayer == maxPlayer;
+                int best = maximizing ? -SEARCH_INFINITY : SEARCH_INFINITY;
+                for (const Move& move : moves) {
+                    GameState child = state;
+                    applyMove(child, move);
+                    const int score =
+                        search(child, depth - 1, alpha, beta);
+                    if (maximizing) {
+                        best = std::max(best, score);
+                        alpha = std::max(alpha, best);
+                    } else {
+                        best = std::min(best, score);
+                        beta = std::min(beta, best);
+                    }
+                    if (alpha >= beta) {
+                        break;
+                    }
+                }
+                if (useTable) {
+                    const int bound =
+                        best <= originalAlpha ? 2
+                        : best >= originalBeta ? 1
+                        : 0;
+                    cache[key] = {best, bound};
+                }
+                return best;
+            };
+
+            const int score =
+                search(position, BONUS_BENCHMARK_DEPTH,
+                       -SEARCH_INFINITY, SEARCH_INFINITY);
+            (void)score;
+            positionResult.nodes[configuration] = nodes;
+            result.averages[configuration] +=
+                static_cast<double>(nodes) / positions.size();
+        }
+        result.positions.push_back(positionResult);
+    }
+    return result;
+}
+
 std::uint64_t searchNodesFor(const MatchResult& match, Policy policy) {
     if (policy == Policy::Minimax) {
         return match.search.minimaxNodes;
@@ -415,7 +528,8 @@ std::uint64_t searchCacheHitsFor(const MatchResult& match, Policy policy) {
 }
 
 bool writeReport(const std::vector<MatchResult>& matchups,
-                 const PruningResult& pruning) {
+                 const PruningResult& pruning,
+                 const BonusBenchmarkResult& bonus) {
     std::ofstream report(REPORT_FILE, std::ios::binary);
     if (!report) {
         std::cerr << "Could not open " << REPORT_FILE << " for writing.\n";
@@ -579,8 +693,39 @@ bool writeReport(const std::vector<MatchResult>& matchups,
                << "</td><td>" << position.alphaBetaNodes << "</td><td>"
                << std::fixed << std::setprecision(1) << saved << "%</td></tr>";
     }
-    report << "</table></details><p>Node reduction is not the same as wall-clock "
-              "speedup.</p><h2>Interpretation notes</h2>"
+    report << "</table></details>";
+
+    report << "<h2>Bonus benchmark: ordering and transposition table</h2>"
+              "<p>This separate 20-position benchmark compares four fixed-depth "
+              "Alpha-Beta configurations at depth " << BONUS_BENCHMARK_DEPTH
+           << ".</p><table><tr><th>Configuration</th>"
+              "<th>Average nodes</th><th>Node reduction vs plain</th></tr>";
+    const char* bonusNames[4] = {
+        "Plain", "Move ordering", "Transposition table",
+        "Ordering + transposition table"};
+    for (int configuration = 0; configuration < 4; ++configuration) {
+        const double reduction = percent(
+            bonus.averages[0] - bonus.averages[configuration],
+            bonus.averages[0]);
+        report << "<tr><td>" << bonusNames[configuration] << "</td><td>"
+               << std::fixed << std::setprecision(1)
+               << bonus.averages[configuration] << "</td><td>"
+               << std::setprecision(1) << reduction << "%</td></tr>";
+    }
+    report << "</table><details><summary>Per-position node counts</summary>"
+              "<table><tr><th>Position</th><th>Plain</th><th>Ordering</th>"
+              "<th>Table</th><th>Ordering + table</th></tr>";
+    for (std::size_t i = 0; i < bonus.positions.size(); ++i) {
+        report << "<tr><td>" << i + 1 << "</td>";
+        for (int configuration = 0; configuration < 4; ++configuration) {
+            report << "<td>" << bonus.positions[i].nodes[configuration]
+                   << "</td>";
+        }
+        report << "</tr>";
+    }
+    report << "</table></details>"
+              "<p>Node reduction is not the same as wall-clock speedup.</p>"
+              "<h2>Interpretation notes</h2>"
               "<ul><li>Alpha-Beta depth is the mean of fully completed "
               "iterations; incomplete iterations are excluded.</li>"
               "<li>Search node totals aggregate bot decisions across all games "
@@ -663,8 +808,9 @@ int main(int argc, char* argv[]) {
               << " fixed-depth pruning positions...\n";
     const auto positions = makePruningPositions();
     const PruningResult pruning = analyzePruning(positions);
+    const BonusBenchmarkResult bonus = analyzeBonusBenchmark(positions);
 
-    if (!writeReport(matchups, pruning)) {
+    if (!writeReport(matchups, pruning, bonus)) {
         return 1;
     }
 
@@ -685,6 +831,11 @@ int main(int argc, char* argv[]) {
     std::cout << "  Pruning savings: " << pruning.savingsPercent
               << "% average nodes across " << pruning.positions.size()
               << " positions at depth " << PRUNING_DEPTH << ".\n"
+              << "  Bonus benchmark: plain " << bonus.averages[0]
+              << ", ordering " << bonus.averages[1]
+              << ", table " << bonus.averages[2]
+              << ", ordering + table " << bonus.averages[3]
+              << " average nodes at depth " << BONUS_BENCHMARK_DEPTH << ".\n"
               << "Report written to " << REPORT_FILE << '\n';
     return 0;
 }

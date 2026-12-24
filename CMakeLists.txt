@@ -19,6 +19,9 @@ target_include_directories(quoridor PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
 add_executable(quoridor_cli src/main.cpp)
 target_link_libraries(quoridor_cli PRIVATE quoridor)
 
+add_executable(quoridor_bonus_benchmark src/bonus_benchmark.cpp)
+target_link_libraries(quoridor_bonus_benchmark PRIVATE quoridor)
+
 find_package(Qt6 QUIET COMPONENTS Widgets Concurrent)
 if(Qt6_FOUND)
     add_executable(quoridor_gui WIN32
@@ -53,6 +56,9 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/QuoridorHelpersTe
     add_executable(quoridor_helpers_tests tests/QuoridorHelpersTests.cpp)
     target_link_libraries(quoridor_helpers_tests PRIVATE quoridor)
     add_test(NAME quoridor_helpers_tests COMMAND quoridor_helpers_tests)
+    add_test(
+        NAME quoridor_bonus_benchmark
+        COMMAND quoridor_bonus_benchmark 2 0 20)
 elseif(BUILD_TESTING)
     message(WARNING
         "BUILD_TESTING is enabled, but tests/QuoridorHelpersTests.cpp is missing; "
