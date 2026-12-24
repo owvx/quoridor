@@ -2,14 +2,20 @@
 
 #include "quoridor/AlphaBetaBot.h"
 #include "quoridor/GreedyBot.h"
+#include "quoridor/MinimaxBot.h"
 #include "quoridor/RandomBot.h"
 
 #include <QComboBox>
+#include <QFile>
+#include <QFileDialog>
 #include <QFont>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QSaveFile>
+#include <QSignalBlocker>
 #include <QStandardItemModel>
+#include <QTextStream>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -17,6 +23,24 @@
 
 #include <algorithm>
 #include <stdexcept>
+
+namespace {
+constexpr qulonglong MAX_SAVED_MOVES = 100000;
+
+bool sameMove(const Move& left, const Move& right) {
+    return left.type == right.type && left.row == right.row &&
+           left.col == right.col && left.toRow == right.toRow &&
+           left.toCol == right.toCol;
+}
+
+bool isLegalMove(const GameState& state, const Move& move) {
+    const auto legalMoves = generateLegalMovesUnscored(state);
+    return std::any_of(legalMoves.begin(), legalMoves.end(),
+                       [&move](const Move& candidate) {
+                           return sameMove(candidate, move);
+                       });
+}
+}
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent), state_(makeInitialState()) {
@@ -55,16 +79,9 @@ MainWindow::MainWindow(QWidget* parent)
     botTypeCombo_ = new QComboBox(centralWidget);
     botTypeCombo_->addItem("Easy - Random");
     botTypeCombo_->addItem("Easy 2 - Greedy");
-    botTypeCombo_->addItem("Medium - Minimax (not implemented)");
+    botTypeCombo_->addItem("Medium - Minimax");
     botTypeCombo_->addItem("Hard - Alpha-beta + move ordering");
     botTypeCombo_->setCurrentIndex(1);
-    if (auto* botModel =
-            qobject_cast<QStandardItemModel*>(botTypeCombo_->model())) {
-        if (QStandardItem* item = botModel->item(2)) {
-            item->setFlags(item->flags() & ~Qt::ItemIsEnabled);
-            item->setToolTip("This bot is not implemented yet.");
-        }
-    }
     controls->addWidget(botTypeCombo_);
 
     controls->addWidget(new QLabel("<b>Who goes first?</b>", centralWidget));
@@ -79,6 +96,9 @@ MainWindow::MainWindow(QWidget* parent)
     turnFont.setPointSize(turnFont.pointSize() + 2);
     turnLabel_->setFont(turnFont);
     controls->addWidget(turnLabel_);
+
+    botTimeLabel_ = new QLabel("Bot response time: --", centralWidget);
+    controls->addWidget(botTimeLabel_);
 
     controls->addWidget(new QLabel("<b>Walls remaining</b>", centralWidget));
     wallsLabelA_ = new QLabel(centralWidget);
@@ -105,6 +125,20 @@ MainWindow::MainWindow(QWidget* parent)
     controls->addSpacing(12);
     controls->addWidget(resetButton);
 
+    auto* historyLayout = new QHBoxLayout();
+    undoButton_ = new QPushButton("Undo", centralWidget);
+    redoButton_ = new QPushButton("Redo", centralWidget);
+    historyLayout->addWidget(undoButton_);
+    historyLayout->addWidget(redoButton_);
+    controls->addLayout(historyLayout);
+
+    auto* saveLoadLayout = new QHBoxLayout();
+    saveButton_ = new QPushButton("Save", centralWidget);
+    loadButton_ = new QPushButton("Load", centralWidget);
+    saveLoadLayout->addWidget(saveButton_);
+    saveLoadLayout->addWidget(loadButton_);
+    controls->addLayout(saveLoadLayout);
+
     messageLabel_ = new QLabel(centralWidget);
     messageLabel_->setWordWrap(true);
     controls->addSpacing(12);
@@ -120,6 +154,16 @@ MainWindow::MainWindow(QWidget* parent)
             "That action is not legal. Choose a highlighted move or wall.");
     });
 
+    botTimer_ = new QTimer(this);
+    botTimer_->setInterval(100);
+    connect(botTimer_, &QTimer::timeout, this, [this] {
+        if (botElapsedTimer_.isValid()) {
+            botTimeLabel_->setText(
+                QString("Bot thinking: %1 s")
+                    .arg(botElapsedTimer_.elapsed() / 1000.0, 0, 'f', 1));
+        }
+    });
+
     connect(horizontalWallButton_, &QPushButton::clicked, this,
             [this](bool checked) {
                 setInteractionMode(checked ? MoveType::HorizontalWall
@@ -132,6 +176,14 @@ MainWindow::MainWindow(QWidget* parent)
             });
     connect(resetButton, &QPushButton::clicked, this,
             [this] { startNewGame(gameMode_); });
+    connect(undoButton_, &QPushButton::clicked, this,
+            [this] { undoLastMove(); });
+    connect(redoButton_, &QPushButton::clicked, this,
+            [this] { redoMove(); });
+    connect(saveButton_, &QPushButton::clicked, this,
+            [this] { saveGame(); });
+    connect(loadButton_, &QPushButton::clicked, this,
+            [this] { loadGame(); });
     connect(modeCombo_, &QComboBox::currentTextChanged, this,
             [this](const QString& mode) {
                 if (mode == "Human vs Human") {
@@ -158,9 +210,18 @@ MainWindow::MainWindow(QWidget* parent)
             [this] {
                 botMoveScheduled_ = false;
                 if (botMoveGeneration_ != gameGeneration_ || !isBotTurn()) {
+                    botTimer_->stop();
+                    botElapsedTimer_.invalidate();
                     refresh();
                     return;
                 }
+
+                botTimer_->stop();
+                const qint64 elapsedMs = botElapsedTimer_.elapsed();
+                botElapsedTimer_.invalidate();
+                botTimeLabel_->setText(
+                    QString("Bot responded in %1 s")
+                        .arg(elapsedMs / 1000.0, 0, 'f', 2));
 
                 const BotMoveResult result = botMoveWatcher_->result();
                 if (!result.succeeded) {
@@ -178,6 +239,9 @@ MainWindow::MainWindow(QWidget* parent)
 
 void MainWindow::startNewGame(GameMode mode) {
     ++gameGeneration_;
+    botTimer_->stop();
+    botElapsedTimer_.invalidate();
+    botTimeLabel_->setText("Bot response time: --");
     gameMode_ = mode;
     bot_.reset();
     if (gameMode_ == GameMode::HumanVsBot) {
@@ -189,6 +253,8 @@ void MainWindow::startNewGame(GameMode mode) {
     }
 
     state_ = makeInitialState();
+    moveHistory_.clear();
+    historyCursor_ = 0;
     boardWidget_->setInteractionMode(MoveType::Pawn);
     const int selectedMode =
         gameMode_ == GameMode::HumanVsHuman ? 0 : 1;
@@ -205,6 +271,8 @@ std::shared_ptr<Bot> MainWindow::makeSelectedBot() const {
         return std::make_unique<RandomBot>();
     case 1:
         return std::make_unique<GreedyBot>();
+    case 2:
+        return std::make_unique<MinimaxBot>();
     case 3:
         return std::make_unique<AlphaBetaBot>();
     default:
@@ -229,6 +297,15 @@ void MainWindow::setInteractionMode(MoveType mode) {
     }
 }
 
+void MainWindow::recordMove(const Move& move) {
+    // A move after undo starts a new branch and discards the old redo moves.
+    moveHistory_.erase(moveHistory_.begin() +
+                           static_cast<std::ptrdiff_t>(historyCursor_),
+                       moveHistory_.end());
+    moveHistory_.push_back(move);
+    historyCursor_ = moveHistory_.size();
+}
+
 void MainWindow::handleMoveSelected(const Move& move) {
     const bool isLegal = std::any_of(
         legalMoves_.begin(), legalMoves_.end(),
@@ -246,6 +323,7 @@ void MainWindow::handleMoveSelected(const Move& move) {
     }
 
     applyMove(state_, move);
+    recordMove(move);
     boardWidget_->setInteractionMode(MoveType::Pawn);
     refresh();
 }
@@ -263,6 +341,9 @@ void MainWindow::playBotMove() {
     const std::shared_ptr<Bot> bot = bot_;
     const GameState state = state_;
     botMoveGeneration_ = gameGeneration_;
+    botElapsedTimer_.start();
+    botTimeLabel_->setText("Bot thinking: 0.0 s");
+    botTimer_->start();
     botMoveWatcher_->setFuture(QtConcurrent::run([bot, state] {
         BotMoveResult result;
         try {
@@ -291,8 +372,179 @@ void MainWindow::handleBotMove(const Move& move) {
     }
 
     applyMove(state_, move);
+    recordMove(move);
     boardWidget_->setInteractionMode(MoveType::Pawn);
     refresh();
+}
+
+void MainWindow::undoLastMove() {
+    if (historyCursor_ == 0 || isBotTurn() ||
+        (gameMode_ == GameMode::HumanVsBot && botPlayer_ == PLAYER_A &&
+         historyCursor_ == 1)) {
+        return;
+    }
+
+    // In bot mode, return to the human's turn by undoing the bot's reply too.
+    do {
+        const Move move = moveHistory_[--historyCursor_];
+        ::undoMove(state_, move);
+    } while (gameMode_ == GameMode::HumanVsBot && historyCursor_ > 0 &&
+             state_.currentPlayer == botPlayer_);
+
+    setInteractionMode(MoveType::Pawn);
+    refresh("Move undone.");
+}
+
+void MainWindow::redoMove() {
+    if (historyCursor_ >= moveHistory_.size() || isBotTurn()) {
+        return;
+    }
+
+    // Replay the saved bot reply as part of the same human turn when available.
+    do {
+        const Move move = moveHistory_[historyCursor_++];
+        applyMove(state_, move);
+    } while (gameMode_ == GameMode::HumanVsBot &&
+             historyCursor_ < moveHistory_.size() &&
+             state_.currentPlayer == botPlayer_);
+
+    setInteractionMode(MoveType::Pawn);
+    refresh("Move redone.");
+}
+
+void MainWindow::saveGame() {
+    const QString fileName = QFileDialog::getSaveFileName(
+        this, "Save Quoridor game", QString(),
+        "Quoridor saves (*.qsave);;All files (*)");
+    if (fileName.isEmpty()) {
+        return;
+    }
+    if (moveHistory_.size() > MAX_SAVED_MOVES) {
+        messageLabel_->setText("This game has too many moves to save.");
+        return;
+    }
+
+    QSaveFile file(fileName);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        messageLabel_->setText(
+            QString("Could not save game: %1").arg(file.errorString()));
+        return;
+    }
+
+    // Store the full move timeline and cursor so redo remains available.
+    QTextStream output(&file);
+    output << "QUORIDOR_SAVE 1\n"
+           << (gameMode_ == GameMode::HumanVsHuman ? 0 : 1) << ' '
+           << botTypeCombo_->currentIndex() << ' '
+           << firstPlayerCombo_->currentIndex() << '\n'
+           << static_cast<qulonglong>(historyCursor_) << ' '
+           << static_cast<qulonglong>(moveHistory_.size()) << '\n';
+    for (const Move& move : moveHistory_) {
+        output << static_cast<int>(move.type) << ' ' << move.row << ' '
+               << move.col << ' ' << move.toRow << ' ' << move.toCol << '\n';
+    }
+    output.flush();
+    if (output.status() != QTextStream::Ok || !file.commit()) {
+        messageLabel_->setText(
+            QString("Could not save game: %1").arg(file.errorString()));
+        return;
+    }
+    messageLabel_->setText("Game saved.");
+}
+
+void MainWindow::loadGame() {
+    const QString fileName = QFileDialog::getOpenFileName(
+        this, "Load Quoridor game", QString(),
+        "Quoridor saves (*.qsave);;All files (*)");
+    if (fileName.isEmpty()) {
+        return;
+    }
+
+    QFile file(fileName);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        messageLabel_->setText(
+            QString("Could not load game: %1").arg(file.errorString()));
+        return;
+    }
+
+    QTextStream input(&file);
+    QString magic;
+    int version = 0;
+    int modeIndex = 0;
+    int botTypeIndex = 0;
+    int firstPlayerIndex = 0;
+    qulonglong cursor = 0;
+    qulonglong moveCount = 0;
+    input >> magic >> version >> modeIndex >> botTypeIndex >>
+        firstPlayerIndex >> cursor >> moveCount;
+    if (input.status() != QTextStream::Ok || magic != "QUORIDOR_SAVE" ||
+        version != 1 || (modeIndex != 0 && modeIndex != 1) ||
+        botTypeIndex < 0 || botTypeIndex > 3 ||
+        firstPlayerIndex < 0 || firstPlayerIndex > 1 ||
+        cursor > moveCount || moveCount > MAX_SAVED_MOVES) {
+        messageLabel_->setText("The selected file is not a valid Quoridor save.");
+        return;
+    }
+
+    std::vector<Move> loadedHistory;
+    loadedHistory.reserve(static_cast<std::size_t>(moveCount));
+    for (qulonglong i = 0; i < moveCount; ++i) {
+        int type = -1;
+        Move move;
+        input >> type >> move.row >> move.col >> move.toRow >> move.toCol;
+        if (input.status() != QTextStream::Ok || type < 0 || type > 2) {
+            messageLabel_->setText("The save file contains invalid move data.");
+            return;
+        }
+        move.type = static_cast<MoveType>(type);
+        loadedHistory.push_back(move);
+    }
+    if (!input.readAll().trimmed().isEmpty()) {
+        messageLabel_->setText("The save file contains unexpected extra data.");
+        return;
+    }
+
+    // Rebuild from legal moves instead of trusting a serialized board snapshot.
+    GameState replayState = makeInitialState();
+    GameState loadedState = replayState;
+    for (std::size_t i = 0; i < loadedHistory.size(); ++i) {
+        char winner = '\0';
+        const Move& move = loadedHistory[i];
+        if (isGameOver(replayState, winner) ||
+            !isLegalMove(replayState, move)) {
+            messageLabel_->setText("The save file contains an illegal move history.");
+            return;
+        }
+        applyMove(replayState, move);
+        if (i + 1 == static_cast<std::size_t>(cursor)) {
+            loadedState = replayState;
+        }
+    }
+
+    ++gameGeneration_;
+    botTimer_->stop();
+    botElapsedTimer_.invalidate();
+    botTimeLabel_->setText("Bot response time: --");
+    {
+        const QSignalBlocker modeBlocker(modeCombo_);
+        const QSignalBlocker botBlocker(botTypeCombo_);
+        const QSignalBlocker firstPlayerBlocker(firstPlayerCombo_);
+        modeCombo_->setCurrentIndex(modeIndex);
+        botTypeCombo_->setCurrentIndex(botTypeIndex);
+        firstPlayerCombo_->setCurrentIndex(firstPlayerIndex);
+    }
+    gameMode_ = modeIndex == 0 ? GameMode::HumanVsHuman
+                               : GameMode::HumanVsBot;
+    botPlayer_ = gameMode_ == GameMode::HumanVsBot
+        ? (firstPlayerIndex == 0 ? PLAYER_B : PLAYER_A)
+        : '\0';
+    bot_ = gameMode_ == GameMode::HumanVsBot ? makeSelectedBot() : nullptr;
+    state_ = std::move(loadedState);
+    moveHistory_ = std::move(loadedHistory);
+    historyCursor_ = static_cast<std::size_t>(cursor);
+    setInteractionMode(MoveType::Pawn);
+    updateModeControls();
+    refresh("Game loaded.");
 }
 
 void MainWindow::refresh(const QString& message) {
@@ -344,6 +596,13 @@ void MainWindow::refresh(const QString& message) {
         state_.currentPlayer == PLAYER_A ? state_.wallsLeftA : state_.wallsLeftB;
     horizontalWallButton_->setEnabled(!gameOver && !botTurn && wallsLeft > 0);
     verticalWallButton_->setEnabled(!gameOver && !botTurn && wallsLeft > 0);
+    const bool canUndo = historyCursor_ > 0 &&
+        (gameOver || !botTurn) &&
+        !(gameMode_ == GameMode::HumanVsBot && botPlayer_ == PLAYER_A &&
+          historyCursor_ == 1);
+    undoButton_->setEnabled(canUndo);
+    redoButton_->setEnabled(!gameOver && !botTurn &&
+                            historyCursor_ < moveHistory_.size());
 
     if (!gameOver && botTurn && !botMoveScheduled_) {
         botMoveScheduled_ = true;

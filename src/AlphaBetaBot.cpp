@@ -1,5 +1,6 @@
 #include "quoridor/AlphaBetaBot.h"
 #include "quoridor/Evaluation.h"
+#include "SearchCache.h"
 
 #include <algorithm>
 #include <limits>
@@ -26,7 +27,9 @@ int goalProgress(const Move& move, char player) {
 
 Move AlphaBetaBot::chooseMove(const GameState& state) {
     nodesSearched_ = 1;
+    cacheHits_ = 0;
     lastCompletedDepth_ = 0;
+    transpositionTable_.clear();
     deadline_ = std::chrono::steady_clock::now()
               + std::chrono::milliseconds(timeLimitMs_);
 
@@ -123,6 +126,25 @@ int AlphaBetaBot::alphaBeta(GameState& state, int depth,
                           -WIN_SCORE + 1, WIN_SCORE - 1);
     }
 
+    const std::string key = makeSearchKey(state, depth, maxPlayer);
+    const int originalAlpha = alpha;
+    const int originalBeta = beta;
+    const auto cached = transpositionTable_.find(key);
+    if (cached != transpositionTable_.end()) {
+        ++cacheHits_;
+        if (cached->second.bound == BoundType::Exact) {
+            return cached->second.score;
+        }
+        if (cached->second.bound == BoundType::Lower) {
+            alpha = std::max(alpha, cached->second.score);
+        } else {
+            beta = std::min(beta, cached->second.score);
+        }
+        if (alpha >= beta) {
+            return cached->second.score;
+        }
+    }
+
     const bool maximizing = state.currentPlayer == maxPlayer;
     auto moves = generateLegalMoves(state);
     if (moves.empty()) {
@@ -151,6 +173,10 @@ int AlphaBetaBot::alphaBeta(GameState& state, int depth,
             break; // Remaining actions cannot improve the ancestor's decision.
         }
     }
+    const BoundType bound = bestScore <= originalAlpha
+        ? BoundType::Upper
+        : bestScore >= originalBeta ? BoundType::Lower : BoundType::Exact;
+    transpositionTable_[key] = {bestScore, bound};
     return bestScore;
 }
 

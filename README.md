@@ -1,43 +1,50 @@
 # Quoridor
 
-A two-player Quoridor game with a bot-analysis CLI and a Qt Widgets interface.
+A two-player Quoridor game written in C++17 with a Qt 6 Widgets GUI.
 
-## Status
+## Project specifications
 
-The GUI supports two-player games. The CLI runs bot matchups and search
-analysis; some bot implementations and four-player support remain in
-development.
-Greedy and Alpha-Beta randomly break ties between equally ranked moves.
+- The board is 9 × 9 squares. Players start on opposite sides and race to reach
+  the far edge.
+- Each player starts with 10 walls. Walls block movement, cannot overlap, and
+  cannot completely block either player's route.
+- Players can move to adjacent squares or jump an adjacent pawn when the rules
+  allow it.
+- The GUI supports Human vs Human and Human vs Bot games. Available bots are
+  Random, Greedy, Minimax, and Alpha-Beta.
+- Games can be saved and loaded. Undo and redo are available during play; in
+  Human vs Bot mode they operate on a full human turn.
+- The project also includes a command-line bot matchup and search-analysis
+  runner.
 
-## Project layout
+## Run the GUI
 
-| Files | Purpose |
-| --- | --- |
-| `include/quoridor/QuoridorHelpers.h`, `src/QuoridorHelpers.cpp` | Board state, move types, and game-rule helpers |
-| `src/main.cpp` | Bot matchup and search-analysis command-line runner |
-| `src/gui/` | Qt Widgets graphical interface |
-| `include/quoridor/Bot.h` | Shared interface for bot implementations |
-| `include/quoridor/RandomBot.h`, `src/RandomBot.cpp`; `include/quoridor/GreedyBot.h`, `src/GreedyBot.cpp` | Simple bot implementations |
-| `include/quoridor/MinimaxBot.h`, `src/MinimaxBot.cpp`; `include/quoridor/AlphaBetaBot.h`, `src/AlphaBetaBot.cpp` | Search-based bot implementations |
-| `include/quoridor/Evaluation.h`, `src/Evaluation.cpp` | Position scoring shared by search-based bots |
+Install CMake, a C++17 compiler, and Qt 6 with the Widgets and Concurrent
+modules. The Qt kit must match the compiler used by CMake.
 
-## Building
+On Windows with the Visual Studio generator, replace the example Qt path with
+the installed Qt kit directory:
 
-The project builds as a C++17 library and CLI, plus helper tests when their
-source is present. The Qt GUI target is added when Qt 6 Widgets is available to
-CMake.
-
-```sh
-cmake -S . -B build -DCMAKE_PREFIX_PATH="<Qt 6 installation prefix>"
-cmake --build build --config Debug
-ctest --test-dir build -C Debug --output-on-failure
+```powershell
+cmake -S . -B build -DCMAKE_PREFIX_PATH="C:\Qt\6.x\msvc2022_64"
+cmake --build build --config Release --target quoridor_gui
+.\build\Release\quoridor_gui.exe
 ```
 
-Build `quoridor_gui` to run the graphical interface, or `quoridor_cli` for the
-command-line version. On Windows with the Visual Studio generator, the
-executables are in `build\Debug\`. When available, `windeployqt` copies the
-Qt runtime files beside the GUI executable.
+For a single-configuration generator, configure and run the GUI with:
 
-Run `quoridor_cli` to run bot matchups and generate `quoridor_analysis.html`.
-Run `quoridor_cli --depth-probe` to measure completed search depth on 20
-deterministic positions without running the full matchup analysis.
+```sh
+cmake -S . -B build -DCMAKE_PREFIX_PATH="/path/to/Qt/6"
+cmake --build build --target quoridor_gui
+./build/quoridor_gui
+```
+
+If CMake cannot find Qt 6 Widgets and Concurrent, it does not create the GUI
+target. On Windows, CMake runs `windeployqt` after a successful GUI build when
+that tool is available. If it is not, add the Qt kit's `bin` directory to
+`PATH` before launching the GUI.
+
+In the GUI, choose a game mode and (for Human vs Bot) a bot and starting side.
+Select a highlighted square to move or choose a wall orientation and select a
+highlighted wall position. Use **Undo** and **Redo** to navigate moves, and
+**Save** and **Load** to work with `.qsave` game files.

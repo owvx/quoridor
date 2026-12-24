@@ -55,9 +55,9 @@ bool isValidState(const GameState& state);
 
 // pair: <Move, heuristic value for this move>
 vector<pair<Move, int>> generateLegalMoves(const GameState& state);
-/*
+// Legal moves without computing per-move heuristic scores.
+vector<Move> generateLegalMovesUnscored(const GameState& state);
 
-*/
 bool hasPathToGoal(const GameState& state, char player);
 
 // Large sentinel (e.g. 100000) if no path exists.

@@ -1,17 +1,17 @@
 #include "quoridor/AlphaBetaBot.h"
 #include "quoridor/Evaluation.h"
 #include "quoridor/GreedyBot.h"
+#include "quoridor/MinimaxBot.h"
 #include "quoridor/QuoridorHelpers.h"
 
 #include <algorithm>
-#include <cmath>
 #include <cstdint>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <limits>
 #include <random>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -26,12 +26,16 @@ constexpr std::uint32_t RANDOM_SEED = 0x514F5252U;
 constexpr char REPORT_FILE[] = "quoridor_analysis.html";
 constexpr int SEARCH_INFINITY = std::numeric_limits<int>::max();
 
-enum class Policy { Random, Greedy, AlphaBeta };
+enum class Policy { Random, Greedy, Minimax, AlphaBeta };
 
-struct DepthStatistics {
-    std::uint64_t totalDepth = 0;
-    std::uint64_t totalNodes = 0;
-    std::uint64_t hardMoves = 0;
+struct SearchStatistics {
+    std::uint64_t alphaBetaNodes = 0;
+    std::uint64_t alphaBetaCacheHits = 0;
+    std::uint64_t alphaBetaMoves = 0;
+    std::uint64_t alphaBetaDepth = 0;
+    std::uint64_t minimaxNodes = 0;
+    std::uint64_t minimaxCacheHits = 0;
+    std::uint64_t minimaxMoves = 0;
 };
 
 struct GameResult {
@@ -39,19 +43,28 @@ struct GameResult {
     int plies = 0;
 };
 
+struct MatchGameResult {
+    GameResult game;
+    SearchStatistics searchStatistics;
+};
+
 struct MatchResult {
-    std::string opponentName;
+    Policy firstPolicy;
+    std::string firstName;
+    Policy secondPolicy;
+    std::string secondName;
     int games = 0;
-    int hardWins = 0;
-    int opponentWins = 0;
+    int firstWins = 0;
+    int secondWins = 0;
     int draws = 0;
-    int hardGamesAsA = 0;
-    int hardGamesAsB = 0;
-    int hardWinsAsA = 0;
-    int hardWinsAsB = 0;
-    int opponentWinsWithHardAsA = 0;
-    int opponentWinsWithHardAsB = 0;
+    int firstGamesAsA = 0;
+    int firstGamesAsB = 0;
+    int firstWinsAsA = 0;
+    int firstWinsAsB = 0;
+    int secondWinsWithFirstAsA = 0;
+    int secondWinsWithFirstAsB = 0;
     std::uint64_t totalPlies = 0;
+    SearchStatistics search;
 };
 
 struct PruningPositionResult {
@@ -77,15 +90,17 @@ public:
     Move chooseMove(const GameState& state) {
         switch (policy_) {
         case Policy::Random: {
-            const auto moves = generateLegalMoves(state);
+            const auto moves = generateLegalMovesUnscored(state);
             if (moves.empty()) {
                 throw std::logic_error("Random policy found no legal move");
             }
             std::uniform_int_distribution<std::size_t> pick(0, moves.size() - 1);
-            return moves[pick(generator_)].first;
+            return moves[pick(generator_)];
         }
         case Policy::Greedy:
             return greedy_.chooseMove(state);
+        case Policy::Minimax:
+            return minimax_.chooseMove(state);
         case Policy::AlphaBeta:
             return alphaBeta_.chooseMove(state);
         }
@@ -93,12 +108,30 @@ public:
     }
 
     int completedDepth() const { return alphaBeta_.lastCompletedDepth(); }
-    std::uint64_t nodesSearched() const { return alphaBeta_.nodesSearched(); }
+    std::uint64_t nodesSearched() const {
+        if (policy_ == Policy::Minimax) {
+            return minimax_.nodesSearched();
+        }
+        if (policy_ == Policy::AlphaBeta) {
+            return alphaBeta_.nodesSearched();
+        }
+        return 0;
+    }
+    std::uint64_t cacheHits() const {
+        if (policy_ == Policy::Minimax) {
+            return minimax_.cacheHits();
+        }
+        if (policy_ == Policy::AlphaBeta) {
+            return alphaBeta_.cacheHits();
+        }
+        return 0;
+    }
 
 private:
     Policy policy_;
     std::mt19937 generator_;
     GreedyBot greedy_;
+    MinimaxBot minimax_;
     AlphaBetaBot alphaBeta_;
 };
 
@@ -106,24 +139,29 @@ double percent(std::uint64_t part, std::uint64_t whole) {
     return whole == 0 ? 0.0 : 100.0 * static_cast<double>(part) / whole;
 }
 
-void recordSearch(const AnalysisAgent& agent, DepthStatistics& statistics) {
+void recordSearch(const AnalysisAgent& agent, SearchStatistics& statistics) {
     if (agent.policy() == Policy::AlphaBeta) {
-        statistics.totalDepth +=
+        statistics.alphaBetaDepth +=
             static_cast<std::uint64_t>(agent.completedDepth());
-        statistics.totalNodes += agent.nodesSearched();
-        ++statistics.hardMoves;
+        statistics.alphaBetaNodes += agent.nodesSearched();
+        statistics.alphaBetaCacheHits += agent.cacheHits();
+        ++statistics.alphaBetaMoves;
+    } else if (agent.policy() == Policy::Minimax) {
+        statistics.minimaxNodes += agent.nodesSearched();
+        statistics.minimaxCacheHits += agent.cacheHits();
+        ++statistics.minimaxMoves;
     }
 }
 
 GameResult playGame(AnalysisAgent& playerA, AnalysisAgent& playerB,
-                    DepthStatistics& depthStatistics) {
+                    SearchStatistics& searchStatistics) {
     GameState state = makeInitialState();
     for (int ply = 1; ply <= MAX_PLIES_PER_GAME; ++ply) {
         AnalysisAgent& currentAgent =
             state.currentPlayer == PLAYER_A ? playerA : playerB;
         const char movingPlayer = state.currentPlayer;
         const Move move = currentAgent.chooseMove(state);
-        recordSearch(currentAgent, depthStatistics);
+        recordSearch(currentAgent, searchStatistics);
         applyMove(state, move);
         if (state.currentPlayer == movingPlayer) {
             throw std::logic_error("A tournament bot returned an illegal move");
@@ -137,56 +175,89 @@ GameResult playGame(AnalysisAgent& playerA, AnalysisAgent& playerB,
     return {'\0', MAX_PLIES_PER_GAME};
 }
 
-MatchResult runMatchup(Policy opponentPolicy, const std::string& opponentName,
-                       std::uint32_t matchupSeed,
-                       DepthStatistics& depthStatistics) {
+MatchResult runMatchup(Policy firstPolicy, const std::string& firstName,
+                       Policy secondPolicy, const std::string& secondName,
+                       std::uint32_t matchupSeed) {
     MatchResult result;
-    result.opponentName = opponentName;
+    result.firstPolicy = firstPolicy;
+    result.firstName = firstName;
+    result.secondPolicy = secondPolicy;
+    result.secondName = secondName;
 
-    std::cout << "Playing " << GAMES_PER_MATCHUP << " Hard vs " << opponentName
-              << " games, alternating sides...\n";
+    constexpr int MAX_PARALLEL_GAMES = 4;
+    std::cout << "Playing " << GAMES_PER_MATCHUP << " " << firstName << " vs "
+              << secondName << " games, alternating sides, up to "
+              << MAX_PARALLEL_GAMES << " in parallel...\n";
+    std::vector<MatchGameResult> gameResults(GAMES_PER_MATCHUP);
+    for (int batchStart = 0; batchStart < GAMES_PER_MATCHUP;
+         batchStart += MAX_PARALLEL_GAMES) {
+        const int batchEnd =
+            std::min(batchStart + MAX_PARALLEL_GAMES, GAMES_PER_MATCHUP);
+        std::vector<std::future<MatchGameResult>> pending;
+        pending.reserve(batchEnd - batchStart);
+        for (int game = batchStart; game < batchEnd; ++game) {
+            pending.emplace_back(std::async(
+                std::launch::async,
+                [firstPolicy, secondPolicy, matchupSeed, game] {
+                    const bool firstIsA = game % 2 == 0;
+                    const std::uint32_t gameSeed =
+                        matchupSeed + static_cast<std::uint32_t>(game * 2);
+                    AnalysisAgent first(firstPolicy, gameSeed);
+                    AnalysisAgent second(secondPolicy, gameSeed + 1U);
+                    SearchStatistics searchStatistics;
+                    const GameResult gameResult =
+                        firstIsA
+                            ? playGame(first, second, searchStatistics)
+                            : playGame(second, first, searchStatistics);
+                    return MatchGameResult{gameResult, searchStatistics};
+                }));
+        }
+        for (int game = batchStart; game < batchEnd; ++game) {
+            gameResults[game] = pending[game - batchStart].get();
+        }
+        std::cout << "  " << batchEnd << "/" << GAMES_PER_MATCHUP
+                  << " games complete.\n";
+    }
+
     for (int game = 0; game < GAMES_PER_MATCHUP; ++game) {
-        const bool hardIsA = game % 2 == 0;
-        const std::uint32_t gameSeed =
-            matchupSeed + static_cast<std::uint32_t>(game * 2);
-        AnalysisAgent hard(Policy::AlphaBeta, gameSeed);
-        AnalysisAgent opponent(opponentPolicy, gameSeed + 1U);
-
-        const GameResult gameResult =
-            hardIsA ? playGame(hard, opponent, depthStatistics)
-                    : playGame(opponent, hard, depthStatistics);
+        const bool firstIsA = game % 2 == 0;
+        const GameResult& gameResult = gameResults[game].game;
+        const SearchStatistics& gameSearchStatistics =
+            gameResults[game].searchStatistics;
+        result.search.alphaBetaNodes += gameSearchStatistics.alphaBetaNodes;
+        result.search.alphaBetaCacheHits +=
+            gameSearchStatistics.alphaBetaCacheHits;
+        result.search.alphaBetaMoves += gameSearchStatistics.alphaBetaMoves;
+        result.search.alphaBetaDepth += gameSearchStatistics.alphaBetaDepth;
+        result.search.minimaxNodes += gameSearchStatistics.minimaxNodes;
+        result.search.minimaxCacheHits +=
+            gameSearchStatistics.minimaxCacheHits;
+        result.search.minimaxMoves += gameSearchStatistics.minimaxMoves;
 
         ++result.games;
         result.totalPlies += static_cast<std::uint64_t>(gameResult.plies);
-        if (hardIsA) {
-            ++result.hardGamesAsA;
+        if (firstIsA) {
+            ++result.firstGamesAsA;
         } else {
-            ++result.hardGamesAsB;
+            ++result.firstGamesAsB;
         }
 
         if (gameResult.winner == '\0') {
             ++result.draws;
-        } else if (gameResult.winner == (hardIsA ? PLAYER_A : PLAYER_B)) {
-            ++result.hardWins;
-            if (hardIsA) {
-                ++result.hardWinsAsA;
+        } else if (gameResult.winner == (firstIsA ? PLAYER_A : PLAYER_B)) {
+            ++result.firstWins;
+            if (firstIsA) {
+                ++result.firstWinsAsA;
             } else {
-                ++result.hardWinsAsB;
+                ++result.firstWinsAsB;
             }
         } else {
-            ++result.opponentWins;
-            if (hardIsA) {
-                ++result.opponentWinsWithHardAsA;
+            ++result.secondWins;
+            if (firstIsA) {
+                ++result.secondWinsWithFirstAsA;
             } else {
-                ++result.opponentWinsWithHardAsB;
+                ++result.secondWinsWithFirstAsB;
             }
-        }
-
-        if ((game + 1) % 10 == 0 || game + 1 == GAMES_PER_MATCHUP) {
-            std::cout << "  " << game + 1 << "/" << GAMES_PER_MATCHUP
-                      << " complete; Hard wins " << result.hardWins
-                      << ", opponent wins " << result.opponentWins
-                      << ", draws " << result.draws << '\n';
         }
     }
     return result;
@@ -269,12 +340,12 @@ std::vector<GameState> makePruningPositions() {
         GameState state = makeInitialState();
         std::mt19937 generator(RANDOM_SEED + 0x9E3779B9U * (game + 1U));
         for (int ply = 1; ply <= 12; ++ply) {
-            const auto moves = generateLegalMoves(state);
+            const auto moves = generateLegalMovesUnscored(state);
             if (moves.empty()) {
                 break;
             }
             std::uniform_int_distribution<std::size_t> pick(0, moves.size() - 1);
-            applyMove(state, moves[pick(generator)].first);
+            applyMove(state, moves[pick(generator)]);
             char winner = '\0';
             if (isGameOver(state, winner)) {
                 break;
@@ -313,26 +384,37 @@ PruningResult analyzePruning(const std::vector<GameState>& positions) {
     return result;
 }
 
-std::string barWidth(double value) {
-    std::ostringstream width;
-    width << std::fixed << std::setprecision(1)
-          << std::clamp(value, 0.0, 100.0) << '%';
-    return width.str();
+std::uint64_t searchNodesFor(const MatchResult& match, Policy policy) {
+    if (policy == Policy::Minimax) {
+        return match.search.minimaxNodes;
+    }
+    if (policy == Policy::AlphaBeta) {
+        return match.search.alphaBetaNodes;
+    }
+    return 0;
 }
 
-void writeChartRow(std::ostream& report, const std::string& label,
-                   double winRate, int target) {
-    report << "<div class=\"chart-row\"><span>" << label
-           << "</span><div class=\"track\"><div class=\"bar\" style=\"width:"
-           << barWidth(winRate)
-           << "\"></div><div class=\"target\" style=\"left:"
-           << target << "%\"></div></div><b>" << std::fixed
-           << std::setprecision(1) << winRate << "%</b><small>target "
-           << target << "%</small></div>\n";
+std::uint64_t searchMovesFor(const MatchResult& match, Policy policy) {
+    if (policy == Policy::Minimax) {
+        return match.search.minimaxMoves;
+    }
+    if (policy == Policy::AlphaBeta) {
+        return match.search.alphaBetaMoves;
+    }
+    return 0;
 }
 
-bool writeReport(const MatchResult& randomMatch, const MatchResult& greedyMatch,
-                 const DepthStatistics& depthStatistics,
+std::uint64_t searchCacheHitsFor(const MatchResult& match, Policy policy) {
+    if (policy == Policy::Minimax) {
+        return match.search.minimaxCacheHits;
+    }
+    if (policy == Policy::AlphaBeta) {
+        return match.search.alphaBetaCacheHits;
+    }
+    return 0;
+}
+
+bool writeReport(const std::vector<MatchResult>& matchups,
                  const PruningResult& pruning) {
     std::ofstream report(REPORT_FILE, std::ios::binary);
     if (!report) {
@@ -340,136 +422,154 @@ bool writeReport(const MatchResult& randomMatch, const MatchResult& greedyMatch,
         return false;
     }
 
-    const double hardVsRandom = percent(
-        static_cast<std::uint64_t>(randomMatch.hardWins),
-        static_cast<std::uint64_t>(randomMatch.games));
-    const double hardVsGreedy = percent(
-        static_cast<std::uint64_t>(greedyMatch.hardWins),
-        static_cast<std::uint64_t>(greedyMatch.games));
-    const double averageDepth = depthStatistics.hardMoves == 0
-        ? 0.0
-        : static_cast<double>(depthStatistics.totalDepth) /
-              depthStatistics.hardMoves;
-    const double averageNodes = depthStatistics.hardMoves == 0
-        ? 0.0
-        : static_cast<double>(depthStatistics.totalNodes) /
-              depthStatistics.hardMoves;
-
-    const double rateDifference = std::abs(hardVsRandom - hardVsGreedy);
-    std::string notable;
-    if (hardVsRandom > hardVsGreedy) {
-        notable = "Hard's win rate was higher against Random than Greedy, by ";
-    } else if (hardVsGreedy > hardVsRandom) {
-        notable = "Hard's win rate was higher against Greedy than Random, by ";
-    } else {
-        notable = "Hard had equal win rates against Random and Greedy";
-    }
-    const std::string sideObservation =
-        greedyMatch.hardWinsAsA == greedyMatch.hardWinsAsB &&
-                greedyMatch.opponentWinsWithHardAsA ==
-                    greedyMatch.opponentWinsWithHardAsB
-            ? "Hard's Greedy results were balanced across sides."
-            : "Hard's Greedy results varied by side, which is worth investigating.";
-    const bool randomTargetMet = hardVsRandom >= 90.0;
-    const bool greedyTargetMet = hardVsGreedy >= 70.0;
-
     report << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
               "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
               "<title>Quoridor bot analysis</title><style>"
-              "body{font:16px/1.5 system-ui,sans-serif;max-width:1000px;"
+              "body{font:16px/1.5 system-ui,sans-serif;max-width:1100px;"
               "margin:2rem auto;padding:0 1rem;color:#20242a}"
               "table{border-collapse:collapse;width:100%;margin:1rem 0 2rem}"
               "th,td{border:1px solid #cbd1d8;padding:.5rem;text-align:left}"
               "th{background:#edf1f5}.note{color:#4d5865}"
-              ".chart-row{display:grid;grid-template-columns:150px 1fr 60px 100px;"
-              "gap:12px;align-items:center;margin:.9rem 0}"
-              ".track{height:22px;background:#e8edf2;position:relative}"
-              ".bar{height:100%;background:#4378b8}"
-              ".target{position:absolute;top:-4px;bottom:-4px;border-left:2px dashed #c34d46}"
-              ".chart-legend{color:#4d5865;font-size:.9rem}"
               "details{margin:1rem 0 2rem}code{background:#f1f3f5;padding:.1rem .3rem}"
-              "</style></head><body>";
-    report << "<h1>Quoridor bot analysis</h1><p>Generated by the CLI analysis "
-              "runner using a fixed seed for random move selection. Wall-clock "
-              "search cutoffs can still make results vary slightly between runs.</p>"
+              "</style></head><body>"
+              "<h1>Quoridor bot analysis</h1>"
+              "<p>Generated from the complete current run. Results include all five "
+              "requested pairings, alternating player sides, and search-node "
+              "statistics collected during bot turns.</p>"
               "<h2>Run settings</h2><table><tr><th>Setting</th><th>Value</th></tr>"
-              "<tr><td>Games per implemented matchup</td><td>"
+              "<tr><td>Matchups</td><td>5</td></tr><tr><td>Games per matchup</td><td>"
            << GAMES_PER_MATCHUP
-           << "</td></tr><tr><td>Side assignment</td><td>Alternating; "
-              "Hard is Player A in the first game, then Player B</td></tr>"
+           << "</td></tr><tr><td>Total games</td><td>"
+           << GAMES_PER_MATCHUP * static_cast<int>(matchups.size())
+           << "</td></tr><tr><td>Side assignment</td><td>Alternating; first-named "
+              "bot is Player A in game 1</td></tr>"
+              "<tr><td>Games run concurrently</td><td>Up to 4 per matchup</td></tr>"
               "<tr><td>Alpha-Beta time budget</td><td>"
            << ALPHA_BETA_TIME_LIMIT_MS
-           << " ms per move</td></tr><tr><td>Maximum plies per game</td><td>"
+           << " ms per move</td></tr><tr><td>Minimax depth</td><td>3 plies</td></tr>"
+              "<tr><td>Maximum plies per game</td><td>"
            << MAX_PLIES_PER_GAME
-           << " (reaching this harness cap is scored as a draw)</td></tr>"
-              "<tr><td>Random seed</td><td>0x"
+           << " (capped games count as draws)</td></tr><tr><td>Random seed base</td><td>0x"
            << std::hex << RANDOM_SEED << std::dec
-           << "</td></tr><tr><td>Pruning benchmark</td><td>"
-           << PRUNING_POSITION_COUNT << " positions at fixed depth "
-           << PRUNING_DEPTH << "</td></tr></table>";
+           << "</td></tr><tr><td>Move score</td><td>100 × (opponent path distance "
+              "− own path distance) + 10 × (own walls − opponent walls)</td></tr>"
+              "<tr><td>Transposition cache</td><td>State and remaining depth must "
+              "match; Alpha-Beta records exact/lower/upper bounds</td></tr></table>";
 
-    report << "<h2>Pairwise win rates</h2><table><tr><th>Matchup</th>"
-              "<th>Games</th><th>First-named bot wins</th>"
-              "<th>Second-named bot wins</th><th>Draws</th><th>Notes</th></tr>"
-              "<tr><td>Easy (Random) vs Medium (Minimax)</td><td>Not run</td>"
-              "<td colspan=\"3\">Unavailable</td><td>MinimaxBot is an unimplemented "
-              "stub; Medium comparisons are intentionally omitted.</td></tr>"
-              "<tr><td>Easy (Random) vs Hard (Alpha-Beta)</td><td>"
-           << randomMatch.games << "</td><td>" << randomMatch.opponentWins
-           << " (" << std::fixed << std::setprecision(1)
-           << percent(static_cast<std::uint64_t>(randomMatch.opponentWins),
-                      static_cast<std::uint64_t>(randomMatch.games))
-           << "%)</td><td>" << randomMatch.hardWins << " ("
-           << percent(static_cast<std::uint64_t>(randomMatch.hardWins),
-                      static_cast<std::uint64_t>(randomMatch.games))
-           << "%)</td><td>" << randomMatch.draws << "</td><td>Hard as A/B: "
-           << randomMatch.hardGamesAsA << "/" << randomMatch.hardGamesAsB
-           << " games; Hard wins as A/B: " << randomMatch.hardWinsAsA << "/"
-           << randomMatch.hardWinsAsB
-           << "</td></tr><tr><td>Medium (Minimax) vs Hard (Alpha-Beta)</td>"
-              "<td>Not run</td><td colspan=\"3\">Unavailable</td><td>MinimaxBot "
-              "is an unimplemented stub.</td></tr></table>";
+    report << "<h2>Pairwise results</h2><table><tr><th>Matchup</th>"
+              "<th>Games</th><th>First wins</th><th>Second wins</th><th>Draws</th>"
+              "<th>Average plies</th><th>First wins as A/B</th>"
+              "<th>Second wins when first bot is A/B</th></tr>";
+    for (const MatchResult& match : matchups) {
+        const double firstWinRate = percent(
+            static_cast<std::uint64_t>(match.firstWins),
+            static_cast<std::uint64_t>(match.games));
+        const double secondWinRate = percent(
+            static_cast<std::uint64_t>(match.secondWins),
+            static_cast<std::uint64_t>(match.games));
+        const double averagePlies = match.games == 0
+            ? 0.0
+            : static_cast<double>(match.totalPlies) / match.games;
+        report << "<tr><td>" << match.firstName << " vs " << match.secondName
+               << "</td><td>" << match.games << "</td><td>" << match.firstWins
+               << " (" << std::fixed << std::setprecision(1) << firstWinRate
+               << "%)</td><td>" << match.secondWins << " (" << secondWinRate
+               << "%)</td><td>" << match.draws << "</td><td>"
+               << std::fixed << std::setprecision(1) << averagePlies
+               << "</td><td>" << match.firstWinsAsA << "/"
+               << match.firstWinsAsB << "</td><td>"
+               << match.secondWinsWithFirstAsA << "/"
+               << match.secondWinsWithFirstAsB << "</td></tr>";
+    }
+    report << "</table><p class=\"note\">Win percentages use all games, including "
+              "draws, as the denominator. The 300-ply cap prevents non-winning "
+              "cycles from running indefinitely.</p>";
 
-    report << "<h2>Hard strength targets</h2><table><tr><th>Opponent</th>"
-              "<th>Hard wins</th><th>Games</th><th>Hard win rate</th>"
-              "<th>Target</th><th>Result</th><th>Hard wins A/B</th>"
-              "<th>Opponent wins when Hard A/B</th></tr>"
-              "<tr><td>Random (Easy)</td><td>" << randomMatch.hardWins
-           << "</td><td>" << randomMatch.games << "</td><td>"
-           << std::fixed << std::setprecision(1) << hardVsRandom
-           << "%</td><td>&ge; 90%</td><td>"
-           << (randomTargetMet ? "MET" : "MISSED") << "</td><td>"
-           << randomMatch.hardWinsAsA << "/" << randomMatch.hardWinsAsB
-           << "</td><td>" << randomMatch.opponentWinsWithHardAsA << "/"
-           << randomMatch.opponentWinsWithHardAsB
-           << "</td></tr><tr><td>Greedy</td><td>" << greedyMatch.hardWins
-           << "</td><td>" << greedyMatch.games << "</td><td>" << hardVsGreedy
-           << "%</td><td>&ge; 70%</td><td>"
-           << (greedyTargetMet ? "MET" : "MISSED") << "</td><td>"
-           << greedyMatch.hardWinsAsA << "/" << greedyMatch.hardWinsAsB
-           << "</td><td>" << greedyMatch.opponentWinsWithHardAsA << "/"
-           << greedyMatch.opponentWinsWithHardAsB
-           << "</td></tr></table>";
+    report << "<h2>Search workload by matchup</h2><table><tr><th>Matchup</th>"
+              "<th>Search bot</th><th>Bot turns</th><th>Total nodes visited</th>"
+              "<th>Average nodes per turn</th><th>Cache hits</th>"
+              "<th>Average completed depth</th></tr>";
+    for (const MatchResult& match : matchups) {
+        const auto writeSearchRow = [&](Policy policy, const std::string& name) {
+            if (policy != Policy::Minimax && policy != Policy::AlphaBeta) {
+                return;
+            }
+            const std::uint64_t nodes = searchNodesFor(match, policy);
+            const std::uint64_t turns = searchMovesFor(match, policy);
+            const std::uint64_t cacheHits = searchCacheHitsFor(match, policy);
+            report << "<tr><td>" << match.firstName << " vs "
+                   << match.secondName << "</td><td>" << name << "</td><td>"
+                   << turns << "</td><td>" << nodes << "</td><td>"
+                   << std::fixed << std::setprecision(1)
+                   << (turns == 0 ? 0.0
+                                  : static_cast<double>(nodes) / turns)
+                   << "</td><td>" << cacheHits << "</td><td>";
+            if (policy == Policy::Minimax) {
+                report << "3 (fixed)";
+            } else if (turns == 0) {
+                report << "n/a";
+            } else {
+                report << std::fixed << std::setprecision(2)
+                       << static_cast<double>(match.search.alphaBetaDepth) /
+                              turns;
+            }
+            report << "</td></tr>";
+        };
+        writeSearchRow(match.firstPolicy, match.firstName);
+        writeSearchRow(match.secondPolicy, match.secondName);
+    }
+    report << "</table><p class=\"note\">Node counts are search-node visits, "
+              "including transposition-cache probes/hits. Cache hits are shown "
+              "separately. Minimax counts its root and recursive calls; Alpha-Beta "
+              "counts its root and recursive visits.</p>";
 
-    report << "<h2>Hard win-rate chart</h2><p class=\"chart-legend\">"
-              "Dashed red marker is the target threshold.</p>";
-    writeChartRow(report, "vs Random", hardVsRandom, 90);
-    writeChartRow(report, "vs Greedy", hardVsGreedy, 70);
+    report << "<h2>Minimax vs Alpha-Beta node comparison</h2>";
+    const auto mediumHard = std::find_if(
+        matchups.begin(), matchups.end(), [](const MatchResult& match) {
+            return (match.firstPolicy == Policy::Minimax &&
+                    match.secondPolicy == Policy::AlphaBeta) ||
+                   (match.firstPolicy == Policy::AlphaBeta &&
+                    match.secondPolicy == Policy::Minimax);
+        });
+    if (mediumHard != matchups.end()) {
+        report << "<p>In the " << mediumHard->games
+               << " Medium vs Hard games, Minimax visited "
+               << mediumHard->search.minimaxNodes << " nodes across "
+               << mediumHard->search.minimaxMoves << " turns ("
+               << std::fixed << std::setprecision(1)
+               << (mediumHard->search.minimaxMoves == 0
+                       ? 0.0
+                       : static_cast<double>(mediumHard->search.minimaxNodes) /
+                             mediumHard->search.minimaxMoves)
+               << " per turn), while Alpha-Beta visited "
+               << mediumHard->search.alphaBetaNodes << " nodes across "
+               << mediumHard->search.alphaBetaMoves << " turns ("
+               << (mediumHard->search.alphaBetaMoves == 0
+                       ? 0.0
+                       : static_cast<double>(mediumHard->search.alphaBetaNodes) /
+                             mediumHard->search.alphaBetaMoves)
+               << " per turn). Alpha-Beta's average completed depth was "
+               << (mediumHard->search.alphaBetaMoves == 0
+                       ? 0.0
+                       : static_cast<double>(mediumHard->search.alphaBetaDepth) /
+                             mediumHard->search.alphaBetaMoves)
+               << ".</p>";
+    }
 
-    report << "<h2>Alpha-Beta pruning</h2><p>Each row is one decision position. "
-              "Both searches use the same evaluation, move ordering, and fixed "
-              "depth; the plain minimax version disables only alpha-beta cutoffs.</p>"
+    report << "<h2>Fixed-depth pruning benchmark</h2>"
+              "<p>This separate 20-position benchmark compares unpruned and "
+              "Alpha-Beta searches at the same fixed depth.</p>"
               "<table><tr><th>Positions</th><th>Depth</th>"
-              "<th>Avg nodes without pruning</th><th>Avg nodes with Alpha-Beta</th>"
-              "<th>Node savings</th></tr><tr><td>"
+              "<th>Average nodes, unpruned</th><th>Average nodes, Alpha-Beta</th>"
+              "<th>Node reduction</th></tr><tr><td>"
            << pruning.positions.size() << "</td><td>" << PRUNING_DEPTH
            << "</td><td>" << std::fixed << std::setprecision(1)
            << pruning.averagePlainNodes << "</td><td>"
            << pruning.averageAlphaBetaNodes << "</td><td>"
            << pruning.savingsPercent << "%</td></tr></table>"
               "<details><summary>Per-position node counts</summary><table>"
-              "<tr><th>Position</th><th>Without pruning</th>"
-              "<th>With Alpha-Beta</th><th>Saved</th></tr>";
+              "<tr><th>Position</th><th>Unpruned nodes</th>"
+              "<th>Alpha-Beta nodes</th><th>Reduction</th></tr>";
     for (std::size_t i = 0; i < pruning.positions.size(); ++i) {
         const auto& position = pruning.positions[i];
         const double saved = percent(
@@ -479,45 +579,15 @@ bool writeReport(const MatchResult& randomMatch, const MatchResult& greedyMatch,
                << "</td><td>" << position.alphaBetaNodes << "</td><td>"
                << std::fixed << std::setprecision(1) << saved << "%</td></tr>";
     }
-    report << "</table></details><p>At this fixed depth, Alpha-Beta visited "
-           << std::fixed << std::setprecision(1) << pruning.savingsPercent
-           << "% fewer nodes on average. This measures node-count savings, not "
-              "a direct wall-clock speedup.</p>";
-
-    report << "<h2>Iterative deepening</h2><table><tr><th>Hard moves measured</th>"
-              "<th>Time budget per move</th><th>Average fully completed depth</th>"
-              "<th>Average nodes searched per move</th></tr><tr><td>"
-           << depthStatistics.hardMoves << "</td><td>"
-           << ALPHA_BETA_TIME_LIMIT_MS << " ms</td><td>"
-           << std::fixed << std::setprecision(2) << averageDepth
-           << "</td><td>" << std::setprecision(1) << averageNodes
-           << "</td></tr></table><p>Depth counts only iterations completed in "
-              "full; an interrupted iteration is not counted.</p>";
-
-    report << "<h2>Discussion</h2><p><b>Notable result:</b> " << notable;
-    if (hardVsRandom != hardVsGreedy) {
-        report << std::fixed << std::setprecision(1) << rateDifference
-               << " percentage points";
-    }
-    report << " in this sample. Hard "
-           << (randomTargetMet ? "met" : "missed")
-           << " the 90% Random target and "
-           << (greedyTargetMet ? "met" : "missed")
-           << " the 70% Greedy target in these samples. "
-           << sideObservation << " "
-           << (pruning.savingsPercent >= 50.0
-                   ? "The fixed-depth pruning benchmark showed substantial node savings."
-                   : "The fixed-depth node savings were modest at this depth.")
-           << "</p><p><b>Next improvements:</b> implement the Minimax bot to "
-              "complete the omitted pairwise comparisons; evaluate more seeded "
-              "games and varied positions; then tune the evaluation function "
-              "and time budget against those measured results.</p>"
-              "<p class=\"note\">A 300-ply cap is used only to prevent endless "
-              "non-winning cycles in this analysis harness; capped games count "
-              "as draws. Win rates use total games as the denominator, so draws "
-              "do not count as Hard wins. The fixed random seed does not make "
-              "wall-clock-limited Alpha-Beta searches bit-for-bit repeatable.</p>"
-              "</body></html>";
+    report << "</table></details><p>Node reduction is not the same as wall-clock "
+              "speedup.</p><h2>Interpretation notes</h2>"
+              "<ul><li>Alpha-Beta depth is the mean of fully completed "
+              "iterations; incomplete iterations are excluded.</li>"
+              "<li>Search node totals aggregate bot decisions across all games "
+              "in that matchup.</li>"
+              "<li>Games were run in parallel batches of up to four. "
+              "Wall-clock limits and randomized tie-breaking can vary results "
+              "between runs.</li></ul></body></html>";
     return static_cast<bool>(report);
 }
 
@@ -550,8 +620,21 @@ int runDepthProbe() {
 }
 
 int main(int argc, char* argv[]) {
+    std::cout << std::unitbuf;
     if (argc == 2 && std::string(argv[1]) == "--depth-probe") {
         return runDepthProbe();
+    }
+    if (argc == 2 && std::string(argv[1]) == "--minimax-vs-hard") {
+        const MatchResult match = runMatchup(
+            Policy::Minimax, "Medium (Minimax)", Policy::AlphaBeta,
+            "Hard (Alpha-Beta)", RANDOM_SEED + 0x30000U);
+        std::cout << match.firstName << " wins: " << match.firstWins
+                  << "; " << match.secondName << " wins: "
+                  << match.secondWins << "; draws: " << match.draws << ".\n"
+                  << "Minimax nodes: " << match.search.minimaxNodes
+                  << "; Alpha-Beta nodes: " << match.search.alphaBetaNodes
+                  << ".\n";
+        return 0;
     }
 
     std::cout << "Quoridor automated bot analysis\n"
@@ -559,56 +642,49 @@ int main(int argc, char* argv[]) {
               << " ms per move; games per matchup: " << GAMES_PER_MATCHUP
               << ".\n";
 
-    DepthStatistics depthStatistics;
-    const MatchResult randomMatch =
-        runMatchup(Policy::Random, "Random", RANDOM_SEED + 0x10000U,
-                   depthStatistics);
-    const MatchResult greedyMatch =
-        runMatchup(Policy::Greedy, "Greedy", RANDOM_SEED + 0x20000U,
-                   depthStatistics);
+    std::vector<MatchResult> matchups;
+    matchups.push_back(runMatchup(
+        Policy::AlphaBeta, "Hard (Alpha-Beta)", Policy::Random,
+        "Easy (Random)", RANDOM_SEED + 0x10000U));
+    matchups.push_back(runMatchup(
+        Policy::AlphaBeta, "Hard (Alpha-Beta)", Policy::Greedy,
+        "Greedy", RANDOM_SEED + 0x20000U));
+    matchups.push_back(runMatchup(
+        Policy::Minimax, "Medium (Minimax)", Policy::AlphaBeta,
+        "Hard (Alpha-Beta)", RANDOM_SEED + 0x30000U));
+    matchups.push_back(runMatchup(
+        Policy::Minimax, "Medium (Minimax)", Policy::Greedy,
+        "Greedy", RANDOM_SEED + 0x40000U));
+    matchups.push_back(runMatchup(
+        Policy::Minimax, "Medium (Minimax)", Policy::Random,
+        "Easy (Random)", RANDOM_SEED + 0x50000U));
 
     std::cout << "Generating " << PRUNING_POSITION_COUNT
               << " fixed-depth pruning positions...\n";
     const auto positions = makePruningPositions();
     const PruningResult pruning = analyzePruning(positions);
 
-    if (!writeReport(randomMatch, greedyMatch, depthStatistics, pruning)) {
+    if (!writeReport(matchups, pruning)) {
         return 1;
     }
 
-    const double hardVsRandom =
-        percent(static_cast<std::uint64_t>(randomMatch.hardWins),
-                static_cast<std::uint64_t>(randomMatch.games));
-    const double hardVsGreedy =
-        percent(static_cast<std::uint64_t>(greedyMatch.hardWins),
-                static_cast<std::uint64_t>(greedyMatch.games));
-    const double averageDepth =
-        depthStatistics.hardMoves == 0
-            ? 0.0
-            : static_cast<double>(depthStatistics.totalDepth) /
-                  depthStatistics.hardMoves;
-
-    std::cout << "\nResults\n"
-              << "  Easy/Random vs Hard: " << randomMatch.opponentWins << "/"
-              << randomMatch.games << " Easy wins; " << randomMatch.hardWins
-              << " Hard wins; " << randomMatch.draws << " draws.\n"
-              << "  Hard vs Random target (90%): " << std::fixed
-              << std::setprecision(1) << hardVsRandom << "% "
-              << (hardVsRandom >= 90.0 ? "MET" : "MISSED") << ".\n"
-              << "  Hard vs Greedy target (70%): " << hardVsGreedy << "% "
-              << (hardVsGreedy >= 70.0 ? "MET" : "MISSED") << ".\n"
-              << "  Alternating sides: " << randomMatch.hardGamesAsA << "/"
-              << randomMatch.hardGamesAsB << " Hard-as-A/B vs Random; "
-              << greedyMatch.hardGamesAsA << "/" << greedyMatch.hardGamesAsB
-              << " vs Greedy. Hard wins as A/B: "
-              << greedyMatch.hardWinsAsA << "/" << greedyMatch.hardWinsAsB
-              << " vs Greedy.\n"
-              << "  Pruning savings: " << pruning.savingsPercent
+    std::cout << "\nResults\n";
+    for (const MatchResult& match : matchups) {
+        std::cout << "  " << match.firstName << " vs " << match.secondName
+                  << ": " << match.firstWins << " / " << match.secondWins
+                  << " / " << match.draws << " (first / second / draws)\n";
+        if (match.search.minimaxMoves > 0 ||
+            match.search.alphaBetaMoves > 0) {
+            std::cout << "    Minimax nodes: " << match.search.minimaxNodes
+                      << " across " << match.search.minimaxMoves
+                      << " turns; Alpha-Beta nodes: "
+                      << match.search.alphaBetaNodes << " across "
+                      << match.search.alphaBetaMoves << " turns.\n";
+        }
+    }
+    std::cout << "  Pruning savings: " << pruning.savingsPercent
               << "% average nodes across " << pruning.positions.size()
               << " positions at depth " << PRUNING_DEPTH << ".\n"
-              << "  Average completed Alpha-Beta depth: " << averageDepth
-              << " over " << depthStatistics.hardMoves << " Hard moves.\n"
-              << "  Medium matchups skipped: MinimaxBot is an unimplemented stub.\n"
               << "Report written to " << REPORT_FILE << '\n';
     return 0;
 }

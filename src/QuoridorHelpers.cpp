@@ -148,17 +148,19 @@ bool isValidState(const GameState& state) {
            hasPathToGoal(state, PLAYER_B);
 }
 
-vector<pair<Move, int>> generateLegalMoves(const GameState& state) {
-    vector<pair<Move, int>> moves;
+namespace {
+void generateLegalMovesImpl(const GameState& state,
+                            vector<pair<Move, int>>* scoredMoves,
+                            vector<Move>* unscoredMoves) {
     if (state.board.size() != BOARD_SIZE * BOARD_SIZE ||
         !isPlayerPositionValid(state, PLAYER_A, state.playerAPosition) ||
         !isPlayerPositionValid(state, PLAYER_B, state.playerBPosition)) {
-        return moves;
+        return;
     }
 
     char winner = '\0';
     if (isGameOver(state, winner)) {
-        return moves;
+        return;
     }
 
     vector<int> pathA;
@@ -168,7 +170,7 @@ vector<pair<Move, int>> generateLegalMoves(const GameState& state) {
     const int distanceB =
         shortestPathDistanceImpl(state, PLAYER_B, &pathB);
     if (distanceA == NO_PATH || distanceB == NO_PATH) {
-        return moves;
+        return;
     }
 
     const char player = state.currentPlayer;
@@ -178,22 +180,21 @@ vector<pair<Move, int>> generateLegalMoves(const GameState& state) {
         return row * BOARD_SIZE + col;
     };
     if (player != PLAYER_A && player != PLAYER_B) {
-        return moves;
+        return;
     }
     const PlayerPosition& playerPosition =
         player == PLAYER_A ? state.playerAPosition : state.playerBPosition;
     const int playerRow = playerPosition.row;
     const int playerCol = playerPosition.col;
 
-    // Apply each candidate temporarily so its score reflects the resulting state.
+    // Apply candidates temporarily to validate walls and score when requested.
     GameState workingState = state;
-    const auto addScoredMove = [&](const Move& move, bool checkPaths) {
+    const auto addMove = [&](const Move& move, bool checkPaths) {
         applyMove(workingState, move);
-        if (!checkPaths) {
-            moves.emplace_back(move, evaluateState(workingState, player));
-        } else {
-            int nextDistanceA = distanceA;
-            int nextDistanceB = distanceB;
+        bool legal = true;
+        int nextDistanceA = distanceA;
+        int nextDistanceB = distanceB;
+        if (checkPaths) {
             if (wallIntersectsPath(move, pathA)) {
                 nextDistanceA =
                     shortestPathDistanceImpl(workingState, PLAYER_A, nullptr);
@@ -202,15 +203,25 @@ vector<pair<Move, int>> generateLegalMoves(const GameState& state) {
                 nextDistanceB =
                     shortestPathDistanceImpl(workingState, PLAYER_B, nullptr);
             }
-            if (nextDistanceA != NO_PATH && nextDistanceB != NO_PATH) {
-                const int playerDistance =
-                    player == PLAYER_A ? nextDistanceA : nextDistanceB;
-                const int opponentDistance =
-                    player == PLAYER_A ? nextDistanceB : nextDistanceA;
-                moves.emplace_back(
-                    move, evaluateStateWithDistances(
-                              workingState, player, playerDistance,
-                              opponentDistance));
+            legal = nextDistanceA != NO_PATH && nextDistanceB != NO_PATH;
+        }
+        if (legal) {
+            if (scoredMoves != nullptr) {
+                if (!checkPaths) {
+                    scoredMoves->emplace_back(
+                        move, evaluateState(workingState, player));
+                } else {
+                    const int playerDistance =
+                        player == PLAYER_A ? nextDistanceA : nextDistanceB;
+                    const int opponentDistance =
+                        player == PLAYER_A ? nextDistanceB : nextDistanceA;
+                    scoredMoves->emplace_back(
+                        move, evaluateStateWithDistances(
+                                  workingState, player, playerDistance,
+                                  opponentDistance));
+                }
+            } else {
+                unscoredMoves->push_back(move);
             }
         }
         undoMove(workingState, move);
@@ -231,7 +242,7 @@ vector<pair<Move, int>> generateLegalMoves(const GameState& state) {
 
         const char adjacent = state.board[index(nextRow, nextCol)];
         if (adjacent == EMPTY_CELL) {
-            addScoredMove(
+            addMove(
                 {MoveType::Pawn, playerRow, playerCol, nextRow, nextCol}, false);
             continue;
         }
@@ -247,7 +258,7 @@ vector<pair<Move, int>> generateLegalMoves(const GameState& state) {
             state.board[index(nextRow + dy[direction] / 2,
                               nextCol + dx[direction] / 2)] != WALL &&
             state.board[index(jumpRow, jumpCol)] == EMPTY_CELL) {
-            addScoredMove(
+            addMove(
                 {MoveType::Pawn, playerRow, playerCol, jumpRow, jumpCol}, false);
             continue;
         }
@@ -262,13 +273,13 @@ vector<pair<Move, int>> generateLegalMoves(const GameState& state) {
                                   nextCol + dx[side] / 2)] == WALL) {
                 continue;
             }
-            addScoredMove(
+            addMove(
                 {MoveType::Pawn, playerRow, playerCol, sideRow, sideCol}, false);
         }
     }
 
     if (wallsLeft == 0) {
-        return moves;
+        return;
     }
 
     // Wall anchors occupy odd coordinates; each candidate spans three gaps.
@@ -283,7 +294,7 @@ vector<pair<Move, int>> generateLegalMoves(const GameState& state) {
                     state.board[index(position[0], position[1])] == EMPTY_GAP;
             }
             if (empty) {
-                addScoredMove({MoveType::HorizontalWall, row, col}, true);
+                addMove({MoveType::HorizontalWall, row, col}, true);
             }
 
             const int vertical[][2] = {
@@ -294,11 +305,23 @@ vector<pair<Move, int>> generateLegalMoves(const GameState& state) {
                     state.board[index(position[0], position[1])] == EMPTY_GAP;
             }
             if (empty) {
-                addScoredMove({MoveType::VerticalWall, row, col}, true);
+                addMove({MoveType::VerticalWall, row, col}, true);
             }
         }
     }
 
+}
+}
+
+vector<pair<Move, int>> generateLegalMoves(const GameState& state) {
+    vector<pair<Move, int>> moves;
+    generateLegalMovesImpl(state, &moves, nullptr);
+    return moves;
+}
+
+vector<Move> generateLegalMovesUnscored(const GameState& state) {
+    vector<Move> moves;
+    generateLegalMovesImpl(state, nullptr, &moves);
     return moves;
 }
 
